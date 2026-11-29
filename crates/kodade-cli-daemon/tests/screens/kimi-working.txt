@@ -1,0 +1,26 @@
+
+ ╭────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╮
+ │                                                                                                                    │
+ │  ▐█▛█▛█▌  Welcome to Kimi Code!                                                                                    │
+ │  ▐█████▌  Send /help for help information.                                                                         │
+ │                                                                                                                    │
+ │  Directory: /work/proj-kimi                                               │
+ │  Session:   session_6ee1b968-2196-40d0-a495-e84187aa519c                                                           │
+ │  Model:     mock                                                                                                   │
+ │  Version:   2.8.1                                                                                                  │
+ │                                                                                                                    │
+ ╰────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╯
+
+ ✦ Kimi K3.1 Pro is ready - use the model in a fresh session for the best results
+   Standard: Plus/Moderato and above; Highspeed: Pro/Allegretto and above
+
+   No session yet — one will be created on your first message.
+
+ ❯ hello
+
+  🌕 · Tip: /init: generate AGENTS.md
+ ╭────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╮
+ │ >                                                                                                                  │
+ ╰────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╯
+ mock  …/.cache/kodade-cli-agents/proj-kimi
+                                                                                                   context: 0% (0/125k)

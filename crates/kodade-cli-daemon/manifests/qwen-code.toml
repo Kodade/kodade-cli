@@ -1,3 +1,11 @@
 name = "qwen-code"
 display = "Qwen Code"
 process = ["qwen"]
+
+[[rule]]
+state = "blocked"
+any = ["Waiting for user confirmation...", "Yes, allow once", "No, suggest changes (esc)"]
+
+[[rule]]
+state = "working"
+any = ["· esc to cancel)"]

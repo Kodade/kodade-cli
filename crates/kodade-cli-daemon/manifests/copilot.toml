@@ -2,3 +2,7 @@ name = "copilot"
 display = "GitHub Copilot CLI"
 process = ["copilot"]
 title = ["Copilot"]
+
+[[rule]]
+state = "blocked"
+any = ["Do you trust the files in this folder?", "Yes, and remember this folder for future sessions"]

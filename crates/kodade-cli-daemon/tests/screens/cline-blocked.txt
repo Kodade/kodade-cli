@@ -1,0 +1,40 @@
+
+ ❯ xhello
+
+ ⠴ run_commands(touch kodade-probe.txt)
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+ Cline needs permission
+
+ Approve tool call?
+
+ run_commands
+
+   {
+   "command": "touch kodade-probe.txt",
+   "description": "probe"
+ }
+
+  [y] Approve   [n] Deny
+
+
+ mock (0) $0.00                                                                                      ○ Plan ● Act (Tab)
+ proj-cline
+ Auto-approve all disabled (Shift+Tab)

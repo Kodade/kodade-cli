@@ -2,3 +2,7 @@ name = "cline"
 display = "Cline"
 process = ["cline"]
 title = ["Cline"]
+
+[[rule]]
+state = "blocked"
+any = ["[y] Approve", "Cline needs permission"]

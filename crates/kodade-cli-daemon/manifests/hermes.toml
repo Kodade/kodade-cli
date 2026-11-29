@@ -2,3 +2,17 @@ name = "hermes"
 display = "Hermes"
 process = ["hermes"]
 title = ["Hermes"]
+
+[[rule]]
+state = "blocked"
+any = ["↑/↓ to select, Enter to confirm", "Choice [o/s/a/D]:", "Choice [o/s/D]:", "Choice [o/D]:"]
+
+[[rule]]
+state = "working"
+any = [
+  "type to redirect this turn · Tab queues it for after",
+  "type to steer this turn · Tab queues it for after",
+  "type to queue a message for after this turn",
+  "enter interrupt · tab queue · ctrl+c stop",
+  "msg=interrupt · /queue · /bg · /steer · Ctrl+C cancel",
+]

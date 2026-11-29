@@ -2,3 +2,11 @@ name = "cursor-agent"
 display = "Cursor CLI"
 process = ["cursor-agent"]
 title = ["Cursor Agent", "Cursor CLI"]
+
+[[rule]]
+state = "blocked"
+any = ["Run (once)", "Run outside sandbox (once)", "Waiting for approval..."]
+
+[[rule]]
+state = "working"
+any = ["ctrl+c to stop"]

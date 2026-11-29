@@ -1,0 +1,28 @@
+
+   ▄▄▄▄▄▄  ▄▄     ▄▄ ▄▄▄▄▄▄▄ ▄▄▄    ▄▄   ┌──────────────────────────────────────────────────────────┐
+  ██╔═══██╗██║    ██║██╔════╝████╗  ██║  │ >_ Qwen Code (v0.29.0)                                   │
+  ██║   ██║██║ █╗ ██║█████╗  ██╔██╗ ██║  │                                                          │
+  ██║▄▄ ██║██║███╗██║██╔══╝  ██║╚██╗██║  │ API Key | mock (/model to change)                        │
+  ╚██████╔╝╚███╔███╔╝███████╗██║ ╚████║  │ /work/proj-qwen │
+   ╚══▀▀═╝  ╚══╝╚══╝ ╚══════╝╚═╝  ╚═══╝  └──────────────────────────────────────────────────────────┘
+
+  Tips: Type / to open the command popup; Tab autocompletes slash commands and saved prompts.
+  ●
+  ●
+
+  > hello
+  ? Shell touch kodade-probe.txt (probe) ←
+
+     ⚠ Auto Mode couldn't classify this action (Classifier stage 1 unavailable). Review it manually. Switching to
+     Default Mode is recommended if you want to continue without the classifier.
+
+     touch kodade-probe.txt
+
+   Allow execution of: 'touch'?
+
+   › 1. Yes, allow once
+     2. Switch to Default Mode and allow once (recommended)
+     3. No, suggest changes (esc)
+
+
+  ⠏ Waiting for user confirmation...

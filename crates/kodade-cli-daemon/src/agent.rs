@@ -440,9 +440,266 @@ mod tests {
             assert_ne!(
                 detected.state,
                 AgentStateKind::Blocked,
-                "identification-only manifest must not false-positive blocked"
+                "manifest must not report blocked on a benign screen"
             );
         }
+    }
+
+    macro_rules! screen {
+        ($name:literal) => {
+            include_str!(concat!("../tests/screens/", $name, ".txt"))
+        };
+    }
+
+    const AMP_APPROVAL: &str = "\
+ Approval Required
+ Bash: rm -rf ./build
+
+ Allow
+ Reject with feedback
+ Allow All for This Session
+ Allow All for Every Session
+";
+    const CURSOR_APPROVAL: &str = "\
+ $ rm -rf ./build
+
+ Run (once) (y)
+ Add Shell(rm) to allowlist? (tab)
+ Skip (esc or n)
+";
+    const CURSOR_WORKING: &str = "\
+ Reading src/main.rs
+
+ → Add a follow-up                                          ctrl+c to stop
+";
+    const DROID_APPROVAL: &str = "\
+ Execute: rm -rf ./build
+
+ > Yes, allow
+   Yes, and always allow low impact commands
+   No, cancel all
+";
+
+    #[test]
+    fn real_and_source_screens_resolve_to_the_expected_state() {
+        let cases: [(&str, &str, &str, &str, AgentStateKind); 28] = [
+            (
+                include_str!("../manifests/qwen-code.toml"),
+                "qwen",
+                "",
+                screen!("qwen-idle"),
+                AgentStateKind::Idle,
+            ),
+            (
+                include_str!("../manifests/qwen-code.toml"),
+                "qwen",
+                "",
+                screen!("qwen-working"),
+                AgentStateKind::Working,
+            ),
+            (
+                include_str!("../manifests/qwen-code.toml"),
+                "qwen",
+                "",
+                screen!("qwen-blocked"),
+                AgentStateKind::Blocked,
+            ),
+            (
+                include_str!("../manifests/pi.toml"),
+                "pi",
+                "",
+                screen!("pi-idle"),
+                AgentStateKind::Idle,
+            ),
+            (
+                include_str!("../manifests/pi.toml"),
+                "pi",
+                "",
+                screen!("pi-working"),
+                AgentStateKind::Working,
+            ),
+            (
+                include_str!("../manifests/cline.toml"),
+                "cline",
+                "",
+                screen!("cline-idle"),
+                AgentStateKind::Idle,
+            ),
+            (
+                include_str!("../manifests/cline.toml"),
+                "cline",
+                "",
+                screen!("cline-blocked"),
+                AgentStateKind::Blocked,
+            ),
+            (
+                include_str!("../manifests/kimi.toml"),
+                "kimi",
+                "",
+                screen!("kimi-idle"),
+                AgentStateKind::Idle,
+            ),
+            (
+                include_str!("../manifests/kimi.toml"),
+                "kimi",
+                "",
+                screen!("kimi-working"),
+                AgentStateKind::Working,
+            ),
+            (
+                include_str!("../manifests/kimi.toml"),
+                "kimi",
+                "",
+                screen!("kimi-blocked"),
+                AgentStateKind::Blocked,
+            ),
+            (
+                include_str!("../manifests/kimi.toml"),
+                "kimi",
+                "",
+                screen!("kimi-trust"),
+                AgentStateKind::Blocked,
+            ),
+            (
+                include_str!("../manifests/hermes.toml"),
+                "hermes",
+                "",
+                screen!("hermes-idle"),
+                AgentStateKind::Idle,
+            ),
+            (
+                include_str!("../manifests/hermes.toml"),
+                "hermes",
+                "",
+                screen!("hermes-working"),
+                AgentStateKind::Working,
+            ),
+            (
+                include_str!("../manifests/hermes.toml"),
+                "hermes",
+                "",
+                screen!("hermes-blocked"),
+                AgentStateKind::Blocked,
+            ),
+            (
+                include_str!("../manifests/copilot.toml"),
+                "copilot",
+                "",
+                screen!("copilot-idle"),
+                AgentStateKind::Idle,
+            ),
+            (
+                include_str!("../manifests/copilot.toml"),
+                "copilot",
+                "",
+                screen!("copilot-trust"),
+                AgentStateKind::Blocked,
+            ),
+            (
+                include_str!("../manifests/amp.toml"),
+                "amp",
+                "",
+                screen!("amp-login"),
+                AgentStateKind::Idle,
+            ),
+            (
+                include_str!("../manifests/amp.toml"),
+                "amp",
+                "",
+                AMP_APPROVAL,
+                AgentStateKind::Blocked,
+            ),
+            (
+                include_str!("../manifests/cursor-agent.toml"),
+                "cursor-agent",
+                "",
+                screen!("cursor-login"),
+                AgentStateKind::Idle,
+            ),
+            (
+                include_str!("../manifests/cursor-agent.toml"),
+                "cursor-agent",
+                "",
+                CURSOR_APPROVAL,
+                AgentStateKind::Blocked,
+            ),
+            (
+                include_str!("../manifests/cursor-agent.toml"),
+                "cursor-agent",
+                "",
+                CURSOR_WORKING,
+                AgentStateKind::Working,
+            ),
+            (
+                include_str!("../manifests/droid.toml"),
+                "droid",
+                "",
+                screen!("droid-login"),
+                AgentStateKind::Idle,
+            ),
+            (
+                include_str!("../manifests/droid.toml"),
+                "droid",
+                "",
+                DROID_APPROVAL,
+                AgentStateKind::Blocked,
+            ),
+            (
+                include_str!("../manifests/pi.toml"),
+                "pi",
+                "",
+                screen!("qwen-blocked"),
+                AgentStateKind::Idle,
+            ),
+            (
+                include_str!("../manifests/hermes.toml"),
+                "hermes",
+                "",
+                screen!("qwen-working"),
+                AgentStateKind::Idle,
+            ),
+            (
+                include_str!("../manifests/cline.toml"),
+                "cline",
+                "",
+                screen!("kimi-blocked"),
+                AgentStateKind::Idle,
+            ),
+            (
+                include_str!("../manifests/amp.toml"),
+                "amp",
+                "",
+                screen!("cline-blocked"),
+                AgentStateKind::Idle,
+            ),
+            (
+                include_str!("../manifests/droid.toml"),
+                "droid",
+                "",
+                screen!("hermes-blocked"),
+                AgentStateKind::Idle,
+            ),
+        ];
+        let mut mismatches = Vec::new();
+        for (index, (source, process, title, screen, expected)) in cases.into_iter().enumerate() {
+            let manifest = parse(source);
+            let detected = detect(
+                std::slice::from_ref(&manifest),
+                Some(process),
+                None,
+                title,
+                screen,
+                Duration::from_secs(30),
+                None,
+            );
+            if detected.state != expected {
+                mismatches.push(format!(
+                    "case {index} ({process}): expected {expected:?}, got {:?} ({})",
+                    detected.state, detected.reason
+                ));
+            }
+        }
+        assert!(mismatches.is_empty(), "{}", mismatches.join("\n"));
     }
 
     #[test]

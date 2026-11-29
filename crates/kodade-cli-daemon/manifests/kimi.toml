@@ -1,3 +1,11 @@
 name = "kimi"
 display = "Kimi CLI"
 process = ["kimi"]
+
+[[rule]]
+state = "blocked"
+any = ["Approve for this session", "Approve once", "Reject with feedback", "Trust and continue"]
+
+[[rule]]
+state = "working"
+any = ["🌑", "🌒", "🌓", "🌔", "🌕", "🌖", "🌗", "🌘"]
