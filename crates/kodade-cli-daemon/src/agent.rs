@@ -1,12 +1,11 @@
 use std::time::Duration;
 
-use kodade_cli_proto::AgentStateKind;
+use kodade_cli_proto::{AgentStateKind, DETECTION_SCREEN_LINES};
 
 use crate::manifest::{matching_rule, Manifest};
 
 pub const HOOK_TTL: Duration = Duration::from_secs(30);
 pub const OUTPUT_WORKING_WINDOW: Duration = Duration::from_secs(2);
-pub const SCREEN_LINES: usize = 8;
 
 #[derive(Debug, Clone)]
 pub struct HookState {
@@ -89,7 +88,7 @@ pub fn detect(
             identity_from_hook: false,
         };
     };
-    if let Some(rule) = matching_rule(manifest, screen, SCREEN_LINES) {
+    if let Some(rule) = matching_rule(manifest, screen, DETECTION_SCREEN_LINES) {
         let needle = rule
             .any
             .iter()
