@@ -1,5 +1,4 @@
 #!/usr/bin/env python3
-"""Real narrow TUI, mouse/keyboard switching, and independent wide client."""
 import fcntl
 import json
 import os
@@ -100,7 +99,6 @@ with tempfile.TemporaryDirectory(prefix="kc-") as directory:
         time.sleep(.15)
         narrow_input = lambda data: os.write(master, data)
         first = measure("narrow-first", narrow_input, 37)
-        # x=15,y=1 is the rendered [>] hit box at 40 columns.
         os.write(master, b"\x1b[<0;15;1M\x1b[<0;15;1m")
         time.sleep(.2)
         second = measure("narrow-mouse-next", narrow_input, 37)
@@ -114,8 +112,6 @@ with tempfile.TemporaryDirectory(prefix="kc-") as directory:
         time.sleep(.2)
         measure("narrow-keyboard", narrow_input, 37, first)
 
-        # A second Hello creates a genuinely independent interactive view. It
-        # sees the split and controls a wide PTY while the first stays compact.
         wide = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
         wide.settimeout(5)
         wide.connect(str(root / "run/kodade-cli/compact.sock"))

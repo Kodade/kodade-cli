@@ -1,11 +1,4 @@
 #!/usr/bin/env python3
-"""Exercise `--remote` through an isolated localhost OpenSSH server.
-
-The harness does not read or modify ~/.ssh. It creates a host key, client key,
-sshd config, ssh wrapper, remote HOME/XDG directories, and a `kodade-cli` shim
-inside one temporary directory. All child processes have timeouts and cleanup
-only touches those owned paths/processes.
-"""
 
 import base64
 import json
@@ -63,7 +56,6 @@ def main() -> None:
     for command in (BINARY, SSHD, SSH, SSH_KEYGEN):
         require(command)
 
-    # Keep OpenSSH's `ControlPath=.../cm-%C` below the Unix socket limit.
     with tempfile.TemporaryDirectory(prefix="ks-") as temporary:
         root = Path(temporary)
         remote_home = root / "remote-home"
@@ -155,7 +147,6 @@ def main() -> None:
             return result
 
         def pane_output(*args: str) -> str:
-            """Transient tunnel reconnects are expected while TUI workers attach."""
             return run(*args, ok=False).stdout
 
         events: list[subprocess.Popen[str]] = []
@@ -171,31 +162,20 @@ def main() -> None:
         try:
             wait_until("rootless sshd", lambda: subprocess.run([str(SSH), "-F", str(ssh_config), "kodade-smoke", "true"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=2).returncode == 0)
 
-            # Saved machines are client-local profiles. The normal interactive
-            # attach starts these in independent workers; the catalog itself
-            # must never touch the remote host or the local session socket.
             machine = run("machine", "add", "kodade-smoke", "--label", "Smoke host", "--remote-session", SESSION).stdout.strip()
             if not machine.startswith("m-"):
                 raise RuntimeError(f"machine add did not return an id: {machine!r}")
             catalog = json.loads(run("machine", "list", "--json").stdout)
             if not any(item["id"] == machine and item["target"] == "kodade-smoke" and item["session"] == SESSION for item in catalog):
                 raise RuntimeError("saved machine catalog did not preserve target/session")
-            # This unreachable profile starts alongside the real one. The
-            # local marker below proves its bounded connection attempts never
-            # freeze normal attach or queue input for later replay.
             run("machine", "add", "missing-kodade-smoke-host", "--label", "Offline host")
 
-            # A real controlling PTY exercises the ordinary local attach with
-            # the saved profile loaded. Both daemons start pane id 1, so the
-            # marker assertions also prove endpoint identity, not pane id.
             local_pane = run("-s", SESSION, "run", "--name", "local-probe", "--", "sh", "-c", "exec sleep 30").stdout.strip()
             if not local_pane.isdigit():
                 raise RuntimeError(f"local run did not return a pane id: {local_pane!r}")
             local_layout = json.loads(run("-s", SESSION, "ls", "--json").stdout)
             local_pane = str(next(item["id"] for item in local_layout["panes"] if item["focused"]))
 
-            # A remote run starts the remote daemon through SSH, forwards its
-            # socket, and returns a pane id. Read its output through a fresh tunnel.
             pane = run("--remote", "kodade-smoke", "-s", SESSION, "run", "--name", "probe", "--", "sh", "-c", "printf SSH_SMOKE_OK; exec sleep 30").stdout.strip()
             if not pane.isdigit():
                 raise RuntimeError(f"remote run did not return a pane id: {pane!r}")
@@ -238,8 +218,6 @@ def main() -> None:
             time.sleep(1.5)
             if tui.poll() is not None:
                 raise RuntimeError(f"ordinary TUI attach exited early: {tui.returncode}")
-            # Dismiss first-run onboarding and prove raw PTY input reaches the
-            # local daemon before attempting endpoint selection.
             os.write(master, b"\x1b")
             time.sleep(0.2)
             os.write(master, b"printf LOCAL_BEFORE_SWITCH\r")
@@ -247,8 +225,6 @@ def main() -> None:
                 "local TUI marker before switch",
                 lambda: "LOCAL_BEFORE_SWITCH" in pane_output("-s", SESSION, "pane", "read", local_pane),
             )
-            # prefix M selects the saved endpoint; its input must reach remote
-            # pane 1 only, despite local pane 1 existing too.
             os.write(master, b"\x02")
             time.sleep(0.15)
             os.write(master, b"M")
@@ -262,8 +238,6 @@ def main() -> None:
             if "REMOTE_TUI_MARKER" in pane_output("-s", SESSION, "pane", "read", local_pane):
                 raise RuntimeError("remote-selected TUI input leaked to local pane")
 
-            # Disable is observed by the attached client; it closes the remote
-            # channel and returns selection to local without restarting TUI.
             run("machine", "disable", machine)
             time.sleep(1.5)
             os.write(master, b"printf LOCAL_TUI_MARKER\r")
@@ -278,8 +252,6 @@ def main() -> None:
             tui_drain_stop.set()
             os.close(master)
             tui = None
-            # Pixels travel over the forwarded socket; the returned attachment
-            # belongs to the remote daemon and survives a session rename.
             def png_chunk(kind, data):
                 return struct.pack(">I", len(data)) + kind + data + struct.pack(">I", zlib.crc32(kind + data))
             png = (b"\x89PNG\r\n\x1a\n"
@@ -297,8 +269,6 @@ def main() -> None:
                 for p in json.loads(run("--remote", "kodade-smoke", "-s", SESSION, "ls", "--json").stdout)["panes"]
             ))
 
-            # Two concurrent event streams each hold a tunnel. Stopping one
-            # cannot remove the other's local endpoint or disconnect its stream.
             for _ in range(2):
                 events.append(
                     subprocess.Popen(
@@ -314,9 +284,6 @@ def main() -> None:
                 if dead:
                     stderr = "\n".join((process.stderr.read() if process.stderr else "") for process in dead)
                     raise RuntimeError(f"event stream ended before its tunnel was ready: {stderr}")
-                # `events` only starts its stream after resolve_socket has made
-                # the SSH Unix forward connectable; two live stream processes
-                # therefore prove two concurrent tunnel lifetimes.
                 return True
 
             time.sleep(0.5)
@@ -328,8 +295,6 @@ def main() -> None:
                 raise RuntimeError("second SSH tunnel ended when the first tunnel closed")
             run("--remote", "kodade-smoke", "-s", SESSION, "pane", "read", pane)
 
-            # Rename travels through the remote session command, and existing
-            # connections remain disposable; a new tunnel reaches the new path.
             run("--remote", "kodade-smoke", "-s", SESSION, "session", "rename", RENAMED)
             renamed_socket = Path(run("--remote", "kodade-smoke", "-s", RENAMED, "session", "path").stdout.strip())
             if not renamed_socket.exists() or renamed_socket == remote_socket:
@@ -354,7 +319,6 @@ def main() -> None:
                         process.wait(timeout=5)
                     except subprocess.TimeoutExpired:
                         process.kill()
-            # Only kill the session names created by this temporary remote HOME.
             for session in (SESSION, RENAMED):
                 run("--remote", "kodade-smoke", "-s", session, "session", "kill", ok=False)
             if sshd.poll() is None:

@@ -1,5 +1,4 @@
 #!/usr/bin/env bash
-# End-to-end local extension fixture: no network or user configuration needed.
 set -euo pipefail
 
 root=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
@@ -23,8 +22,6 @@ grep -q 'started plugins' "$HOME/.config/kodade-cli/plugins/logs/hello-plugin.lo
 "$bin" --session plugins plugin list --json | grep -q '"hello-plugin"'
 "$bin" --session plugins plugin run hello-plugin hello | grep -q 'hello from plugins'
 "$bin" --session plugins plugin pane hello-plugin monitor >/dev/null
-# Wait for this pane's hook to finish before comparing post-disable log size.
-# An earlier in-flight hook may legitimately append after disable returns.
 pane=$("$bin" --session plugins ls --json | python3 -c 'import json,sys; print(next(p["id"] for p in json.load(sys.stdin)["panes"] if p["focused"]))')
 for _ in $(seq 1 80); do
   grep -q "opened $pane" "$HOME/.config/kodade-cli/plugins/logs/hello-plugin.log" 2>/dev/null && break

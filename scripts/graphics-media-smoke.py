@@ -1,5 +1,4 @@
 #!/usr/bin/env python3
-"""Exercise real PTY graphics media and verify exact normalized image bytes."""
 import base64
 import ctypes
 import json
@@ -15,8 +14,6 @@ import zlib
 
 binary = Path(sys.argv[1] if len(sys.argv) > 1 else "target/debug/kodade-cli").resolve()
 libc = ctypes.CDLL(None, use_errno=True)
-# shm_open is variadic on Darwin/arm64; declare its fixed arguments so libffi
-# passes mode_t in the variadic area instead of an ordinary argument register.
 libc.shm_open.argtypes = [ctypes.c_char_p, ctypes.c_int]
 libc.shm_open.restype = ctypes.c_int
 libc.shm_unlink.argtypes = [ctypes.c_char_p]

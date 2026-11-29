@@ -26,7 +26,6 @@ jobs:
         include:
           - os: macos-14
             target: aarch64-apple-darwin
-          # macos-13 (last Intel runner) is retired; cross-compile Intel on arm64.
           - os: macos-14
             target: x86_64-apple-darwin
           - os: ubuntu-latest
@@ -92,7 +91,6 @@ jobs:
           TAG: ${{ github.ref_name }}
         run: |
           set -euo pipefail
-          # The release job just published; give the API a moment to list assets.
           for attempt in 1 2 3 4 5 6; do
             gh release download "$TAG" --repo "$GITHUB_REPOSITORY" -p SHA256SUMS --clobber && break
             sleep 10
