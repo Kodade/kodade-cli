@@ -159,6 +159,19 @@ impl Router {
         self.send_to(&self.selected, message)
     }
 
+    pub async fn send_awaiting(&self, message: ClientMessage) -> Result<()> {
+        if !self.online.contains(&self.selected) {
+            *self.notice.borrow_mut() = Some("input not sent · machine is disconnected".into());
+            return Ok(());
+        }
+        self.senders
+            .get(&self.selected)
+            .ok_or_else(|| anyhow!("selected endpoint is offline"))?
+            .send(message)
+            .await
+            .map_err(|_| anyhow!("machine connection closed"))
+    }
+
     pub fn broadcast(&self, message: ClientMessage) {
         for sender in self.senders.values() {
             let _ = sender.try_send(message.clone());
@@ -203,6 +216,7 @@ pub fn spawn_machine(
             rows,
             compact: false,
             colors,
+            cell_pixels: None,
         };
         let mut view = crate::reconnect_view::View::default();
         let mut remote_session = profile.session.clone().unwrap_or(session);
@@ -279,6 +293,7 @@ async fn connect_machine(
             cols: viewport.cols,
             rows: viewport.rows,
             version: PROTOCOL_VERSION,
+            cell_pixels: viewport.cell_pixels,
         },
     )
     .await?;
@@ -328,6 +343,7 @@ async fn connect_machine(
         &ClientMessage::Resize {
             cols: viewport.cols,
             rows: viewport.rows,
+            cell_pixels: viewport.cell_pixels,
         },
     )
     .await?;
@@ -357,11 +373,6 @@ async fn connect_machine(
         tokio::select! {
             command = commands.recv() => {
                 let command = command.ok_or_else(|| anyhow!("endpoint command channel closed"))?;
-                if let ClientMessage::Resize { cols: next_cols, rows: next_rows } = command {
-                    viewport.apply(&command);
-                    write_endpoint(&mut writer, &ClientMessage::Resize { cols: next_cols, rows: next_rows }).await?;
-                    continue;
-                }
                 viewport.apply(&command);
                 write_endpoint(&mut writer, &command).await?;
             }
@@ -645,5 +656,46 @@ mod tests {
         router.select(machine.clone());
         router.unregister(&machine);
         assert_eq!(router.selected(), &EndpointId::Local);
+    }
+
+    #[tokio::test]
+    async fn awaited_send_waits_for_queue_space_instead_of_dropping() {
+        let (tx, mut rx) = mpsc::channel(1);
+        let mut router = Router::new(EndpointId::Local);
+        router.register(EndpointId::Local, tx);
+        router.mark_online(EndpointId::Local);
+        let send_all = async {
+            for byte in 0..5u8 {
+                router
+                    .send_awaiting(ClientMessage::Input { bytes: vec![byte] })
+                    .await
+                    .unwrap();
+            }
+        };
+        let receive_all = async {
+            let mut received = Vec::new();
+            for _ in 0..5 {
+                match rx.recv().await {
+                    Some(ClientMessage::Input { bytes }) => received.extend(bytes),
+                    other => panic!("unexpected {other:?}"),
+                }
+            }
+            received
+        };
+        let ((), received) = tokio::join!(send_all, receive_all);
+        assert_eq!(received, vec![0, 1, 2, 3, 4]);
+        assert!(router.take_notice().is_none());
+    }
+
+    #[tokio::test]
+    async fn awaited_send_reports_a_disconnected_machine_without_blocking() {
+        let (tx, _rx) = mpsc::channel(1);
+        let mut router = Router::new(EndpointId::Local);
+        router.register(EndpointId::Local, tx);
+        router
+            .send_awaiting(ClientMessage::Input { bytes: vec![1] })
+            .await
+            .unwrap();
+        assert!(router.take_notice().unwrap().contains("disconnected"));
     }
 }

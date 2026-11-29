@@ -25,10 +25,12 @@ inherited context or transport exist.
   per-connection hash) so they multiplex over one connection.
 - `connect_endpoint` steps: verify the remote `kodade-cli` runs (failing with
   the install hint, which mirrors the README), start the remote daemon detached
-  (`-f`; it is harmless when one already owns the session, so the exit status is
-  ignored), ask for the remote socket path (`-s NAME` scopes it to the session),
-  forward it to a fresh local socket, then wait up to `TUNNEL_TIMEOUT` for the
-  forwarded socket to accept connections.
+  (the command backgrounds the daemon with `nohup`, so a second daemon that
+  finds the session owned exits on its own and the ssh exit status stays zero; a
+  non-zero status or an ssh failure is a real start failure and is reported),
+  ask for the remote socket path (`-s NAME` scopes it to the session), forward
+  it to a fresh local socket, then wait up to `TUNNEL_TIMEOUT` for the forwarded
+  socket to accept connections.
 - Dropping a `Tunnel` ends forwarding and clears the local socket; the control
   master is left for `ControlPersist` to reap so re-running `--remote`
   reconnects without a fresh handshake.

@@ -1,4 +1,4 @@
-use std::{collections::HashMap, fs};
+use std::{collections::HashMap, fs, io, path::Path};
 
 use serde::{Deserialize, Serialize};
 
@@ -29,27 +29,40 @@ impl State {
         toml::to_string(&value)
     }
 
-    pub fn save(&self) {
-        let path = state_path();
+    pub fn save(&self) -> io::Result<()> {
+        self.save_to(&state_path())
+    }
+
+    pub fn save_to(&self, path: &Path) -> io::Result<()> {
         if let Some(parent) = path.parent() {
-            let _ = fs::create_dir_all(parent);
+            fs::create_dir_all(parent)?;
         }
-        if let Ok(text) = self.to_toml() {
-            let _ = fs::write(path, text);
+        let text = self.to_toml().map_err(io::Error::other)?;
+        fs::write(path, text)
+    }
+
+    pub fn check_writable(path: &Path) -> io::Result<()> {
+        if let Some(parent) = path.parent() {
+            fs::create_dir_all(parent)?;
         }
+        fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(path)
+            .map(drop)
     }
 
     pub fn collapsed_for(&self, session: &str) -> Vec<String> {
         self.collapsed.get(session).cloned().unwrap_or_default()
     }
 
-    pub fn set_collapsed(&mut self, session: &str, names: Vec<String>) {
+    pub fn set_collapsed(&mut self, session: &str, names: Vec<String>) -> io::Result<()> {
         if names.is_empty() {
             self.collapsed.remove(session);
         } else {
             self.collapsed.insert(session.to_string(), names);
         }
-        self.save();
+        self.save()
     }
 }
 
@@ -101,5 +114,38 @@ mod tests {
         assert!(bad.is_err());
         assert!(State::default().collapsed.is_empty());
         assert!(!State::default().help_seen);
+    }
+
+    fn unwritable_path() -> std::path::PathBuf {
+        let dir =
+            std::env::temp_dir().join(format!("kodade-state-unwritable-{}", std::process::id()));
+        fs::create_dir_all(&dir).expect("temp dir");
+        let blocker = dir.join("blocker");
+        fs::write(&blocker, "a file, not a directory").expect("blocker file");
+        blocker.join("state")
+    }
+
+    #[test]
+    fn saving_to_an_unwritable_path_reports_the_error() {
+        let state = State::default();
+        let path = unwritable_path();
+        assert!(state.save_to(&path).is_err());
+        assert!(State::check_writable(&path).is_err());
+    }
+
+    #[test]
+    fn saving_to_a_writable_path_succeeds_and_round_trips() {
+        let dir =
+            std::env::temp_dir().join(format!("kodade-state-writable-{}", std::process::id()));
+        let path = dir.join("nested").join("state");
+        let state = State {
+            help_seen: true,
+            ..State::default()
+        };
+        state.save_to(&path).expect("save");
+        State::check_writable(&path).expect("writable");
+        let back: State = toml::from_str(&fs::read_to_string(&path).unwrap()).unwrap();
+        assert!(back.help_seen);
+        let _ = fs::remove_dir_all(&dir);
     }
 }

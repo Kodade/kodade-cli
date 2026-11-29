@@ -22,6 +22,9 @@ it) before saving it.
 - `upload_to_child` drains diagnostics while uploading, because a remote process
   may fill stderr before reading stdin. One deadline covers both backpressure and
   process completion.
+- A Windows remote (`uname` reporting `Windows`, `MINGW`, `MSYS` or `CYGWIN`) and a
+  Windows local platform both fail with `update::WINDOWS_UNSUPPORTED`, which
+  names Windows, until Windows release archives ship.
 - `remote_word` quotes every word that is not purely `[A-Za-z0-9_./:@%+-]`.
 - Catalog constraints are validated on a candidate catalog before an explicit
   preparation runs, but the candidate is not written to disk until the remote is

@@ -7,8 +7,9 @@ use crossterm::{
     execute,
 };
 use kodade_cli_proto::{
-    AgentStateKind, ClientMessage, Direction, KeyboardModes, LayoutSnapshot, Notification, PaneId,
-    Screen, ServerMessage, SidebarTabInfo, SplitAxis, WorkspaceId, WorkspaceInfo,
+    AgentStateKind, CellPixels, ClientMessage, Direction, KeyboardModes, LayoutSnapshot,
+    Notification, PaneId, Screen, ServerMessage, SidebarTabInfo, SplitAxis, WorkspaceId,
+    WorkspaceInfo,
 };
 use ratatui::{backend::CrosstermBackend, layout::Rect, style::Color, Frame, Terminal};
 #[cfg(test)]
@@ -59,7 +60,6 @@ const WORKSPACE_COLORS: [&str; 8] = [
 ];
 
 const NOTE_TTL: Duration = Duration::from_secs(5);
-const PASTE_CHUNK_GAP: Duration = Duration::from_millis(5);
 const TOAST_TTL: Duration = Duration::from_secs(6);
 
 type Term = Terminal<CrosstermBackend<std::io::Stdout>>;
@@ -172,6 +172,11 @@ pub struct App {
 
 const FLASH: Duration = Duration::from_secs(1);
 const SIDEBAR_HINT: Duration = Duration::from_secs(3);
+
+pub(crate) fn terminal_cell_pixels() -> Option<CellPixels> {
+    let size = crossterm::terminal::window_size().ok()?;
+    CellPixels::from_window(size.columns, size.rows, size.width, size.height)
+}
 
 fn welcome_overlay() -> Overlay {
     Overlay::new(
@@ -514,6 +519,17 @@ impl App {
         self.set_note_full(text, NOTE_TTL, color);
     }
 
+    fn report_state_write(&mut self, result: std::io::Result<()>) {
+        if let Err(error) = result {
+            let color = self.theme.blocked;
+            self.set_note_full(
+                format!(" could not save UI state: {error}"),
+                NOTE_TTL,
+                color,
+            );
+        }
+    }
+
     fn set_note_full(&mut self, text: impl Into<String>, ttl: Duration, color: Color) {
         self.note = Some(Note {
             text: text.into(),
@@ -638,8 +654,10 @@ impl App {
             .map(|workspace| workspace.name.clone())
             .collect();
         self.ui_state = state::State::load();
-        self.ui_state
+        let saved = self
+            .ui_state
             .set_collapsed(&self.collapse_state_key(), names);
+        self.report_state_write(saved);
         self.collapsed_by_endpoint
             .insert(self.selected_endpoint.clone(), self.collapsed.clone());
     }
@@ -780,14 +798,16 @@ impl App {
         self.help = Some(help::overlay(&self.config));
         if !self.help_seen {
             self.help_seen = true;
-            help::mark_seen();
+            let saved = help::mark_seen();
+            self.report_state_write(saved);
         }
     }
 
     fn dismiss_onboarding(&mut self) {
         if !self.ui_state.onboarding_seen {
             self.ui_state.onboarding_seen = true;
-            self.ui_state.save();
+            let saved = self.ui_state.save();
+            self.report_state_write(saved);
         }
     }
 
@@ -917,6 +937,7 @@ impl App {
                         ClientMessage::Resize {
                             cols: self.pane_cols(size.width),
                             rows: size.height,
+                            cell_pixels: terminal_cell_pixels(),
                         },
                     )?;
                     self.endpoint_contexts
@@ -1017,6 +1038,7 @@ impl App {
                         &ClientMessage::Resize {
                             cols: pane_cols,
                             rows,
+                            cell_pixels: terminal_cell_pixels(),
                         },
                     )
                     .await?;
@@ -2328,6 +2350,7 @@ impl App {
             &ClientMessage::Resize {
                 cols: self.pane_cols(size.width),
                 rows: size.height,
+                cell_pixels: terminal_cell_pixels(),
             },
         )
         .await?;
@@ -2373,12 +2396,10 @@ impl App {
             .unwrap_or(false);
         let bytes = paste::wrap(text, bracketed);
         let chunks = paste::chunks(&bytes, paste::CHUNK_SIZE);
-        let many = chunks.len() > 1;
-        for (index, chunk) in chunks.into_iter().enumerate() {
-            if many && index > 0 {
-                tokio::time::sleep(PASTE_CHUNK_GAP).await;
-            }
-            write(writer, &ClientMessage::Input { bytes: chunk }).await?;
+        for chunk in chunks {
+            writer
+                .send_awaiting(ClientMessage::Input { bytes: chunk })
+                .await?;
         }
         Ok(())
     }
@@ -3880,6 +3901,62 @@ mod tests {
             Some(palette::PaletteTarget::Agent { .. })
         ));
         assert!(daemon.try_recv().is_err());
+    }
+
+    #[tokio::test]
+    async fn large_paste_arrives_complete_and_in_order_through_a_small_queue() {
+        let config = config::Config::default();
+        let mut app = App::new(&config, "paste-big", PathBuf::from("/tmp/kodade-test.sock"));
+        let (mut writer, mut daemon) = test_router();
+        let text: String = (0..paste::CHUNK_SIZE * 24)
+            .map(|index| char::from(b'a' + (index % 26) as u8))
+            .collect();
+        let consumer = tokio::spawn(async move {
+            let mut received = Vec::new();
+            while let Some(message) = daemon.recv().await {
+                let ClientMessage::Input { bytes } = message else {
+                    panic!("only input expected")
+                };
+                received.extend(bytes);
+                tokio::task::yield_now().await;
+            }
+            received
+        });
+
+        app.handle_paste(text.clone(), &mut writer).await.unwrap();
+        drop(writer);
+
+        let received = consumer.await.unwrap();
+        let expected = paste::wrap(&text, false);
+        assert!(
+            received == expected,
+            "received {} bytes, expected {}",
+            received.len(),
+            expected.len()
+        );
+    }
+
+    #[tokio::test]
+    async fn state_write_failure_shows_a_notice_and_the_ui_keeps_running() {
+        let config = config::Config::default();
+        let mut app = App::new(
+            &config,
+            "state-fail",
+            PathBuf::from("/tmp/kodade-test.sock"),
+        );
+        let (mut writer, _daemon) = test_router();
+        assert!(app.note().is_none());
+
+        app.report_state_write(Err(std::io::Error::other("read-only file system")));
+
+        let (text, color) = app.note().expect("failure is reported");
+        assert!(text.contains("could not save UI state"), "{text}");
+        assert!(text.contains("read-only file system"), "{text}");
+        assert_eq!(color, app.theme.blocked);
+        app.handle_paste_event("still typing".into(), &mut writer)
+            .await
+            .expect("the UI keeps handling input");
+        app.report_state_write(Ok(()));
     }
 
     #[tokio::test]

@@ -789,6 +789,7 @@ dependencies = [
  "tokio",
  "toml",
  "toml_edit",
+ "unicode-width",
 ]
 
 [[package]]
@@ -817,7 +818,6 @@ dependencies = [
 name = "kodade-cli-proto"
 version = "0.3.1"
 dependencies = [
- "anyhow",
  "serde",
  "serde_json",
 ]

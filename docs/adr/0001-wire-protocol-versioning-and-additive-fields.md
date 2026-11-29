@@ -27,7 +27,8 @@ instead of misbehaving (#23). Older daemons and clients still talk to newer ones
 - New fields on shared types are added with `#[serde(default)]` (and
   `skip_serializing_if` where useful) so older peers keep decoding: sidebar
   `color` (#19), `branch` and `parent` (#22), `LayoutSnapshot.restored` (#9),
-  `Screen.links`, the hook `native_session`, `detected` on agent info. Older
+  `Screen.links`, the hook `native_session`, `detected` on agent info,
+  `cell_pixels` on `Hello` and `Resize`. Older
   daemons omit them and clients treat a missing value as the default.
 - `SessionFile` is in the proto crate because it also travels on the wire
   (`layout export` / `layout apply`, #16). Unknown fields are ignored and every

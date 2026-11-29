@@ -1,7 +1,48 @@
-use std::{collections::HashMap, path::PathBuf};
+use std::{collections::HashMap, fmt, path::PathBuf};
 
-use anyhow::{anyhow, bail, Result};
 use serde::{de::DeserializeOwned, Deserialize, Serialize};
+
+#[derive(Debug)]
+pub enum ProtoError {
+    Manifest(String),
+    Session(String),
+    Version(String),
+    Json(serde_json::Error),
+}
+
+pub type Result<T> = std::result::Result<T, ProtoError>;
+
+impl fmt::Display for ProtoError {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Manifest(message) | Self::Session(message) | Self::Version(message) => {
+                formatter.write_str(message)
+            }
+            Self::Json(error) => error.fmt(formatter),
+        }
+    }
+}
+
+impl std::error::Error for ProtoError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            Self::Json(error) => Some(error),
+            _ => None,
+        }
+    }
+}
+
+impl From<serde_json::Error> for ProtoError {
+    fn from(error: serde_json::Error) -> Self {
+        Self::Json(error)
+    }
+}
+
+macro_rules! reject {
+    ($variant:ident, $($message:tt)+) => {
+        return Err(ProtoError::$variant(format!($($message)+)))
+    };
+}
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PluginManifest {
@@ -107,20 +148,24 @@ pub struct PluginPane {
 
 pub fn validate_plugin_manifest(manifest: &PluginManifest, current_version: &str) -> Result<()> {
     if manifest.manifest_version != 1 {
-        bail!(
+        reject!(
+            Manifest,
             "unsupported plugin manifest version {}",
             manifest.manifest_version
         );
     }
     if !plugin_id(&manifest.id) {
-        bail!("plugin id must use lowercase letters, digits, '-' or '_'");
+        reject!(
+            Manifest,
+            "plugin id must use lowercase letters, digits, '-' or '_'"
+        );
     }
     if manifest.name.trim().is_empty() || manifest.version.trim().is_empty() {
-        bail!("plugin name and version are required");
+        reject!(Manifest, "plugin name and version are required");
     }
     if let Some(required) = &manifest.min_kodade_version {
         if plugin_version_gt(required, current_version)? {
-            bail!("plugin requires Ködade CLI {required} or newer");
+            reject!(Manifest, "plugin requires Ködade CLI {required} or newer");
         }
     }
     let mut action_ids = std::collections::HashSet::new();
@@ -130,7 +175,10 @@ pub fn validate_plugin_manifest(manifest: &PluginManifest, current_version: &str
             || action.command.trim().is_empty()
             || !action_ids.insert(&action.id)
         {
-            bail!("plugin actions need unique ids, names, and commands");
+            reject!(
+                Manifest,
+                "plugin actions need unique ids, names, and commands"
+            );
         }
     }
     let action_ids: std::collections::HashSet<_> = manifest
@@ -146,7 +194,10 @@ pub fn validate_plugin_manifest(manifest: &PluginManifest, current_version: &str
             || !action_ids.contains(handler.action.as_str())
             || !handler_ids.insert(&handler.id)
         {
-            bail!("plugin link handlers need unique ids, a pattern, and a known action");
+            reject!(
+                Manifest,
+                "plugin link handlers need unique ids, a pattern, and a known action"
+            );
         }
     }
     if manifest
@@ -154,21 +205,21 @@ pub fn validate_plugin_manifest(manifest: &PluginManifest, current_version: &str
         .iter()
         .any(|pane| pane.name.trim().is_empty() || pane.command.trim().is_empty())
     {
-        bail!("plugin panes need names and commands");
+        reject!(Manifest, "plugin panes need names and commands");
     }
     if manifest
         .startup
         .iter()
         .any(|hook| hook.command.trim().is_empty())
     {
-        bail!("plugin hook command cannot be empty");
+        reject!(Manifest, "plugin hook command cannot be empty");
     }
     if manifest
         .events
         .iter()
         .any(|hook| hook.event.trim().is_empty() || hook.command.trim().is_empty())
     {
-        bail!("plugin event hooks need an event and command");
+        reject!(Manifest, "plugin event hooks need an event and command");
     }
     Ok(())
 }
@@ -184,7 +235,7 @@ fn plugin_version_gt(required: &str, current: &str) -> Result<bool> {
             .split('.')
             .map(|part| {
                 part.parse()
-                    .map_err(|_| anyhow!("invalid version {value:?}"))
+                    .map_err(|_| ProtoError::Version(format!("invalid version {value:?}")))
             })
             .collect()
     }
@@ -192,6 +243,8 @@ fn plugin_version_gt(required: &str, current: &str) -> Result<bool> {
 }
 
 pub const PROTOCOL_VERSION: u32 = 2;
+pub const MAX_PROMPT_BYTES: usize = 64 * 1024;
+pub const DETECTION_SCREEN_LINES: usize = 8;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TerminalColors {
@@ -199,6 +252,25 @@ pub struct TerminalColors {
     pub background: [u8; 3],
     pub cursor: [u8; 3],
     pub palette: [[u8; 3]; 16],
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CellPixels {
+    pub width: u16,
+    pub height: u16,
+}
+
+impl CellPixels {
+    pub fn from_window(cols: u16, rows: u16, width: u16, height: u16) -> Option<Self> {
+        if cols == 0 || rows == 0 {
+            return None;
+        }
+        let cell = Self {
+            width: width / cols,
+            height: height / rows,
+        };
+        (cell.width > 0 && cell.height > 0).then_some(cell)
+    }
 }
 
 pub fn standard_xterm_rgb(index: u8) -> Option<[u8; 3]> {
@@ -230,6 +302,8 @@ pub enum ClientMessage {
         rows: u16,
         #[serde(default)]
         version: u32,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        cell_pixels: Option<CellPixels>,
     },
     Input {
         bytes: Vec<u8>,
@@ -237,6 +311,8 @@ pub enum ClientMessage {
     Resize {
         cols: u16,
         rows: u16,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        cell_pixels: Option<CellPixels>,
     },
     SetCompactView {
         enabled: bool,
@@ -817,52 +893,61 @@ impl SessionFile {
         use std::collections::HashSet;
 
         if self.version != SESSION_FILE_VERSION {
-            anyhow::bail!("unsupported session file version {}", self.version);
+            reject!(Session, "unsupported session file version {}", self.version);
         }
         if self.workspaces.is_empty() {
-            anyhow::bail!("session file has no workspaces");
+            reject!(Session, "session file has no workspaces");
         }
         let mut workspace_ids = HashSet::new();
         let mut tab_ids = HashSet::new();
         let mut pane_ids = HashSet::new();
         for workspace in &self.workspaces {
             if !workspace_ids.insert(workspace.id) {
-                anyhow::bail!("duplicate workspace id {}", workspace.id);
+                reject!(Session, "duplicate workspace id {}", workspace.id);
             }
             if workspace.tabs.is_empty() {
-                anyhow::bail!("workspace {} has no tabs", workspace.id);
+                reject!(Session, "workspace {} has no tabs", workspace.id);
             }
             for tab in &workspace.tabs {
                 if !tab_ids.insert(tab.id) {
-                    anyhow::bail!("duplicate tab id {}", tab.id);
+                    reject!(Session, "duplicate tab id {}", tab.id);
                 }
                 if tab.panes.is_empty() {
-                    anyhow::bail!("tab {} has no panes", tab.id);
+                    reject!(Session, "tab {} has no panes", tab.id);
                 }
                 let mut known = HashSet::new();
                 for pane in &tab.panes {
                     if !pane_ids.insert(pane.id) {
-                        anyhow::bail!("duplicate pane id {}", pane.id);
+                        reject!(Session, "duplicate pane id {}", pane.id);
                     }
                     known.insert(pane.id);
                 }
                 let mut leaves = Vec::new();
                 tree_leaves(&tab.tree, &mut leaves);
                 if leaves.is_empty() {
-                    anyhow::bail!("tab {} has an empty tree", tab.id);
+                    reject!(Session, "tab {} has an empty tree", tab.id);
                 }
                 let reachable: HashSet<u64> = leaves.iter().copied().collect();
                 if reachable.len() != leaves.len() {
-                    anyhow::bail!("tab {} names a pane twice in its tree", tab.id);
+                    reject!(Session, "tab {} names a pane twice in its tree", tab.id);
                 }
                 for leaf in &leaves {
                     if !known.contains(leaf) {
-                        anyhow::bail!("tab {} tree references unknown pane {leaf}", tab.id);
+                        reject!(
+                            Session,
+                            "tab {} tree references unknown pane {leaf}",
+                            tab.id
+                        );
                     }
                 }
                 for pane in &tab.panes {
                     if !reachable.contains(&pane.id) {
-                        anyhow::bail!("tab {} has pane {} outside its tree", tab.id, pane.id);
+                        reject!(
+                            Session,
+                            "tab {} has pane {} outside its tree",
+                            tab.id,
+                            pane.id
+                        );
                     }
                 }
             }
@@ -1153,8 +1238,52 @@ mod tests {
                 cols: 80,
                 rows: 24,
                 version: 0,
+                cell_pixels: None,
             }
         );
+    }
+
+    #[test]
+    fn cell_pixels_round_trip_and_default_to_absent() {
+        let resize: ClientMessage =
+            decode(br#"{"Resize":{"cols":80,"rows":24}}"#).expect("legacy resize decodes");
+        assert_eq!(
+            resize,
+            ClientMessage::Resize {
+                cols: 80,
+                rows: 24,
+                cell_pixels: None,
+            }
+        );
+        assert_eq!(
+            encode(&resize).unwrap(),
+            b"{\"Resize\":{\"cols\":80,\"rows\":24}}\n"
+        );
+        let sized = ClientMessage::Resize {
+            cols: 80,
+            rows: 24,
+            cell_pixels: Some(CellPixels {
+                width: 10,
+                height: 20,
+            }),
+        };
+        assert_eq!(
+            decode::<ClientMessage>(&encode(&sized).unwrap()).unwrap(),
+            sized
+        );
+    }
+
+    #[test]
+    fn cell_pixels_come_from_a_reported_window_size_only() {
+        assert_eq!(
+            CellPixels::from_window(80, 24, 800, 480),
+            Some(CellPixels {
+                width: 10,
+                height: 20,
+            })
+        );
+        assert_eq!(CellPixels::from_window(80, 24, 0, 0), None);
+        assert_eq!(CellPixels::from_window(0, 0, 800, 480), None);
     }
 
     #[test]
@@ -1190,9 +1319,14 @@ mod tests {
                 cols: 80,
                 rows: 24,
                 version: PROTOCOL_VERSION,
+                cell_pixels: None,
             },
             ClientMessage::Input { bytes: vec![1] },
-            ClientMessage::Resize { cols: 80, rows: 24 },
+            ClientMessage::Resize {
+                cols: 80,
+                rows: 24,
+                cell_pixels: None,
+            },
             ClientMessage::SetCompactView { enabled: true },
             ClientMessage::SetTerminalColors {
                 colors: Some(TerminalColors {
@@ -1548,5 +1682,35 @@ mod tests {
         file.workspaces[0].tabs[0].tree = LayoutTree::Leaf { pane: PaneId(3) };
         let error = file.validate().expect_err("orphan pane accepted");
         assert!(error.to_string().contains("outside its tree"), "{error}");
+    }
+
+    #[test]
+    fn proto_errors_are_typed_by_origin() {
+        let mut file = sample_session_file();
+        file.version = SESSION_FILE_VERSION + 1;
+        assert!(matches!(file.validate(), Err(ProtoError::Session(_))));
+
+        let manifest = |version: u32, minimum: Option<&str>| -> PluginManifest {
+            serde_json::from_value(serde_json::json!({
+                "manifest_version": version,
+                "id": "fixture",
+                "name": "Fixture",
+                "version": "0.1.0",
+                "min_kodade_version": minimum,
+            }))
+            .expect("manifest decodes")
+        };
+        assert!(matches!(
+            validate_plugin_manifest(&manifest(2, None), "0.3.0"),
+            Err(ProtoError::Manifest(_))
+        ));
+        assert!(matches!(
+            validate_plugin_manifest(&manifest(1, Some("not.a.version")), "0.3.0"),
+            Err(ProtoError::Version(_))
+        ));
+
+        let error = decode::<ServerMessage>(b"not json").expect_err("garbage decoded");
+        assert!(matches!(error, ProtoError::Json(_)));
+        assert!(std::error::Error::source(&error).is_some());
     }
 }

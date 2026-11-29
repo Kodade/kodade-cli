@@ -4,12 +4,11 @@ use std::{
 };
 
 use anyhow::{bail, Result};
-use kodade_cli_proto::{AgentStateKind, ClientMessage, PaneId, PaneSnapshot};
+use kodade_cli_proto::{AgentStateKind, ClientMessage, PaneId, PaneSnapshot, MAX_PROMPT_BYTES};
 
 use crate::{commands, keys, paste};
 
 const POLL: Duration = Duration::from_millis(250);
-const MAX_PROMPT_BYTES: usize = 64 * 1024;
 
 pub async fn start(
     socket: &Path,

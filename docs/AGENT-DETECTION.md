@@ -40,7 +40,7 @@ Detection uses the highest available authority in this order:
    (`state_since`) and exposes it as `state_age_secs` for the sidebar.
 2. **Screen manifest.** Ködade first identifies a known agent from its
    foreground process name or terminal title. It then examines only the
-   bottom eight screen lines (`SCREEN_LINES = 8`) and applies the first rule
+   bottom eight screen lines (`kodade_cli_proto::DETECTION_SCREEN_LINES = 8`) and applies the first rule
    whose `any` value contains a matching string. A rule can report `blocked`,
    `working`, or `done`.
 3. **Process heuristic.** For a known agent with no matching screen rule,

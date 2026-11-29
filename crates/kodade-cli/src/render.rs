@@ -13,12 +13,13 @@ use ratatui::{
     widgets::{Block, Borders, Paragraph},
     Frame,
 };
+use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 
 use crate::{
     config::{Config, StatusWidget, Theme},
     endpoints::EndpointId,
     input::{tab_spans, TabSpan},
-    mode::{menu_origin_x, CopyMode, Menu, MenuAction, MENU_WIDTH},
+    mode::{menu_origin_x, menu_width, CopyMode, Menu},
     overlay::{self, render_overlay, Overlay},
     selection::Selection,
 };
@@ -1298,22 +1299,10 @@ fn render_menu(frame: &mut Frame, menu: &Menu, area: Rect, theme: &Theme) {
     let labels = menu
         .actions()
         .iter()
-        .map(|action| match action {
-            MenuAction::SplitRight => "Split right",
-            MenuAction::SplitDown => "Split down",
-            MenuAction::Rename => "Rename",
-            MenuAction::Zoom => "Zoom",
-            MenuAction::Close => "Close",
-            MenuAction::BreakToTab => "Break to tab",
-            MenuAction::Equalize => "Equalize",
-            MenuAction::MoveLeft => "Move left",
-            MenuAction::MoveRight => "Move right",
-            MenuAction::Help => "Help…",
-            MenuAction::Color => "Color…",
-        })
+        .map(|action| action.label())
         .collect::<Vec<_>>();
     let x = menu_origin_x(menu.x, area.width);
-    let width = MENU_WIDTH.min(area.width.saturating_sub(x));
+    let width = menu_width().min(area.width.saturating_sub(x));
     for (index, label) in labels.iter().enumerate() {
         let y = menu.y.saturating_add(index as u16);
         if y >= area.height {
@@ -1332,13 +1321,23 @@ fn render_menu(frame: &mut Frame, menu: &Menu, area: Rect, theme: &Theme) {
 }
 
 pub fn truncate_ellipsis(text: &str, width: usize) -> String {
-    if text.chars().count() <= width {
+    if UnicodeWidthStr::width(text) <= width {
         return text.to_string();
     }
     if width == 0 {
         return String::new();
     }
-    let mut out: String = text.chars().take(width - 1).collect();
+    let budget = width - 1;
+    let mut out = String::new();
+    let mut used = 0;
+    for character in text.chars() {
+        let cells = UnicodeWidthChar::width(character).unwrap_or(0);
+        if used + cells > budget {
+            break;
+        }
+        out.push(character);
+        used += cells;
+    }
     out.push('…');
     out
 }
@@ -2104,6 +2103,27 @@ mod tests {
         assert_eq!(truncate_ellipsis("exact", 5), "exact");
         assert_eq!(truncate_ellipsis("overlong", 5), "over…");
         assert_eq!(truncate_ellipsis("x", 0), "");
+    }
+
+    #[test]
+    fn truncate_ellipsis_never_exceeds_the_column_budget_for_wide_characters() {
+        for width in 0..12 {
+            for text in [
+                "日本語のラベルです",
+                "a日b本c語",
+                "🚀🚀🚀🚀🚀🚀",
+                "plain ascii text",
+            ] {
+                let cut = truncate_ellipsis(text, width);
+                assert!(
+                    UnicodeWidthStr::width(cut.as_str()) <= width,
+                    "{cut:?} in {width}"
+                );
+            }
+        }
+        assert_eq!(truncate_ellipsis("日本語", 6), "日本語");
+        assert_eq!(truncate_ellipsis("日本語です", 6), "日本…");
+        assert_eq!(truncate_ellipsis("日本語です", 5), "日本…");
     }
 
     fn tab(id: u64, name: &str, active: bool) -> kodade_cli_proto::TabInfo {

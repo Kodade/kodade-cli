@@ -2,7 +2,7 @@
 
 - Status: Accepted
 - Date: 2026-11-29
-- Code: `crates/kodade-cli/src/app.rs` (`App::handle_paste_event`, `App::send_paste`), `crates/kodade-cli/src/paste.rs` (`sanitize`, `strip_escape`, `wrap`, `chunks`)
+- Code: `crates/kodade-cli/src/app.rs` (`App::handle_paste_event`, `App::send_paste`), `crates/kodade-cli/src/endpoints.rs` (`Router::send_awaiting`), `crates/kodade-cli/src/paste.rs` (`sanitize`, `strip_escape`, `wrap`, `chunks`)
 
 ## Context
 A paste can arrive while an overlay is open, and the daemon writes pane input
@@ -23,11 +23,14 @@ the terminal. This mirrors the desktop app's `paste.ts`.
 - `send_paste` frames text for the focused pane via `wrap`. Bracketed-paste panes
   get the paste markers so the program can tell a paste from typing (the daemon
   writes the bytes without adding any); otherwise `\n` becomes `\r`, the byte a
-  terminal sends for Enter. `chunks` splits at 64 KB (`CHUNK_SIZE`) so the
-  socket writer can pace large pastes.
+  terminal sends for Enter. `chunks` splits at 64 KB (`CHUNK_SIZE`), and
+  each chunk goes through `Router::send_awaiting`, which waits for space in the
+  endpoint's bounded writer queue instead of dropping or sleeping, so a large
+  paste arrives complete and in order at the writer's own pace.
 
 ## Consequences
 Forwarding a paste past an open modal types it into the pane behind it. Skipping
-sanitizing lets pasted text write the host clipboard or move the cursor. Tests
-cover the OSC 52 and CSI cases and a 200 KB paste (three full 64 KB chunks plus
-the tail).
+sanitizing lets pasted text write the host clipboard or move the cursor. Ordinary input keeps `send`'s non-blocking `try_send`, which reports a busy
+connection rather than stalling typing; only paste waits. Tests cover the OSC 52
+and CSI cases, a 200 KB paste (three full 64 KB chunks plus the tail), and a
+1.5 MB paste through an 8-slot queue that must arrive complete and in order.
