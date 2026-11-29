@@ -1,5 +1,3 @@
-#![cfg_attr(not(test), warn(clippy::undocumented_unsafe_blocks))]
-
 mod app;
 mod atomic_file;
 mod attention;
@@ -84,8 +82,6 @@ async fn main() -> Result<()> {
         bail!("update is local-only; run kodade-cli update on the remote host directly");
     }
 
-    // Commands that never open a session socket run locally; `session` verbs
-    // pass through to the host when `--remote` is set.
     let needs_socket = matches!(
         args.command,
         None | Some(
@@ -124,8 +120,6 @@ async fn main() -> Result<()> {
     {
         bail!("agent update-manifests is local-only; run it on the remote host directly");
     }
-    // `--remote` sets up the SSH forward once; `_tunnel` must outlive every
-    // request below so the forward stays open (dropping it removes the socket).
     let (socket, _tunnel) = if needs_socket {
         remote::resolve_socket(&args).await?
     } else {
@@ -136,8 +130,6 @@ async fn main() -> Result<()> {
             None,
         )
     };
-    // Only creation operations start a missing local session. Read-only and
-    // destructive commands never create a new session as a side effect.
     let creates = matches!(
         args.command,
         Some(
@@ -159,8 +151,6 @@ async fn main() -> Result<()> {
     }
     let command = args.command;
 
-    // The config is only loaded where it is used, so `config validate` does not
-    // print its warnings twice.
     match command {
         Some(cli::Command::Update {
             check,
@@ -216,7 +206,6 @@ async fn main() -> Result<()> {
                 Ok(())
             }
         }
-        // No subcommand attaches the TUI to the session.
         None => {
             attach(
                 &socket,
@@ -275,7 +264,6 @@ async fn main() -> Result<()> {
                 println!("{}", serde_json::to_string_pretty(&layout)?);
             } else {
                 println!("{}", commands::format_ls(&layout));
-                // Mark a session that was rebuilt from a state file and not yet attached (#9).
                 if layout.restored {
                     println!("(restored)");
                 }
@@ -308,7 +296,6 @@ async fn main() -> Result<()> {
             )?;
             Ok(())
         }
-        // `new` is the alias of `workspace new`.
         Some(cli::Command::New { workspace, path }) => {
             new_workspace(&socket, workspace, path, Vec::new()).await
         }
@@ -575,8 +562,6 @@ async fn machine(command: cli::MachineCommand) -> Result<()> {
             session,
             install,
         } => {
-            // Validate catalog constraints before an explicit preparation, but
-            // don't save until the remote is known usable.
             let mut candidate = machines::Catalog {
                 machines: catalog.machines.clone(),
             };
@@ -613,9 +598,6 @@ async fn machine(command: cli::MachineCommand) -> Result<()> {
     Ok(())
 }
 
-/// `pane` subcommands. Pane-targeted actions the daemon only applies to the
-/// focused pane are prefixed with a `FocusPaneId`, which is also what the
-/// equivalent key binding would do.
 async fn pane(socket: &Path, command: cli::PaneCommand) -> Result<()> {
     match command {
         cli::PaneCommand::Read {
@@ -724,9 +706,6 @@ async fn pane(socket: &Path, command: cli::PaneCommand) -> Result<()> {
             timeout,
         } => {
             let matcher = commands::output_matcher(&text, regex)?;
-            // `poll_pane` only exposes screen snapshots. Output waits need the
-            // daemon's durable history when requested, so read through the
-            // same pane-id seam instead.
             let reached = wait_output(socket, pane, &matcher, scrollback, timeout).await?;
             if !reached {
                 std::process::exit(2);
@@ -736,8 +715,6 @@ async fn pane(socket: &Path, command: cli::PaneCommand) -> Result<()> {
     }
 }
 
-/// Wait for a literal or regex match in a pane's visible screen or durable
-/// scrollback. The pane id is never re-resolved, so replacement fails safely.
 async fn wait_output(
     socket: &Path,
     pane: kodade_cli_proto::PaneId,
@@ -757,7 +734,6 @@ async fn wait_output(
     }
 }
 
-/// Require the additive capability before sending an atomic mutation.
 async fn targeted_pane(socket: &Path, message: ClientMessage) -> Result<()> {
     let schema = commands::request(socket, ClientMessage::Query(QueryKind::Schema)).await?;
     match schema {
@@ -772,7 +748,6 @@ async fn targeted_pane(socket: &Path, message: ClientMessage) -> Result<()> {
     Ok(())
 }
 
-/// `tab` subcommands; TAB is a name or an id in the active workspace.
 async fn tab(socket: &Path, command: cli::TabCommand) -> Result<()> {
     match command {
         cli::TabCommand::Ls { json } => {
@@ -824,7 +799,6 @@ async fn tab(socket: &Path, command: cli::TabCommand) -> Result<()> {
     }
 }
 
-/// `workspace` subcommands; WS is a name or an id.
 async fn workspace(socket: &Path, command: cli::WorkspaceCommand) -> Result<()> {
     match command {
         cli::WorkspaceCommand::Ls { json } => {
@@ -837,7 +811,6 @@ async fn workspace(socket: &Path, command: cli::WorkspaceCommand) -> Result<()> 
             }
             Ok(())
         }
-        // Same idempotent create-or-select as the top-level `new` alias.
         cli::WorkspaceCommand::New { name, path, env } => {
             new_workspace(socket, name, path, env).await
         }
@@ -857,7 +830,6 @@ async fn workspace(socket: &Path, command: cli::WorkspaceCommand) -> Result<()> 
         }
         cli::WorkspaceCommand::Color { workspace, color } => {
             let id = resolve_workspace_name(socket, &workspace).await?;
-            // `off` clears the override; the daemon validates the hex form.
             let color = (color != "off").then_some(color);
             commands::layout(
                 commands::request(socket, ClientMessage::SetWorkspaceColor { id, color }).await?,
@@ -874,8 +846,6 @@ async fn workspace(socket: &Path, command: cli::WorkspaceCommand) -> Result<()> 
     }
 }
 
-/// `session` subcommands. Locally `ls` probes every socket in the runtime
-/// directory; with `--remote` every verb runs on the host over SSH (#23).
 async fn session_command(
     remote: Option<&str>,
     socket: &Path,
@@ -927,7 +897,6 @@ async fn session_command(
     }
 }
 
-/// `layout export|apply` over the persistence JSON.
 async fn layout_command(socket: &Path, command: cli::LayoutCommand) -> Result<()> {
     match command {
         cli::LayoutCommand::Export { file } => {
@@ -952,7 +921,6 @@ async fn layout_command(socket: &Path, command: cli::LayoutCommand) -> Result<()
     }
 }
 
-/// Create a workspace, or select it when the name already exists.
 async fn new_workspace(
     socket: &Path,
     name: String,
@@ -983,13 +951,11 @@ async fn new_workspace(
     Ok(())
 }
 
-/// Resolve a tab name or id against a fresh snapshot.
 async fn resolve_tab_name(socket: &Path, needle: &str) -> Result<kodade_cli_proto::TabId> {
     let layout = commands::layout(commands::request(socket, commands::layout_query()).await?)?;
     commands::resolve_tab(&layout, None, needle)
 }
 
-/// Resolve a workspace name or id against a fresh snapshot.
 async fn resolve_workspace_name(
     socket: &Path,
     needle: &str,
@@ -998,8 +964,6 @@ async fn resolve_workspace_name(
     commands::resolve_workspace(&layout, needle)
 }
 
-/// Resolve optional `-w`/`-t` names to ids, fetching one layout snapshot only
-/// when a name is actually given.
 async fn resolve_target(
     socket: &Path,
     workspace: Option<String>,
@@ -1023,7 +987,6 @@ async fn resolve_target(
     Ok((ws, tab))
 }
 
-/// `config` subcommands: locate, print, or check the config file.
 fn config_command(command: cli::ConfigCommand) {
     match command {
         cli::ConfigCommand::Init => {
@@ -1042,7 +1005,6 @@ fn config_command(command: cli::ConfigCommand) {
         },
         cli::ConfigCommand::Validate => {
             let path = config::config_path();
-            // No file at all is a normal state: the defaults apply.
             if !path.exists() {
                 println!("{}: not found (defaults in use)", path.display());
                 return;
@@ -1064,7 +1026,6 @@ fn config_command(command: cli::ConfigCommand) {
     }
 }
 
-/// `agent` subcommands: read pane state or report it back to the daemon.
 async fn agent(
     socket: &Path,
     session: &str,
@@ -1324,9 +1285,6 @@ fn print_manifests(message: ServerMessage, json: bool) -> Result<()> {
     Ok(())
 }
 
-/// `current` is only meaningful inside a pane Ködade spawned. Reading its
-/// inherited identity prevents a shell command from accidentally targeting the
-/// TUI's globally focused pane, and rejects a different session or remote.
 fn contextual_agent_target(
     target: &str,
     socket: &Path,
@@ -1357,7 +1315,6 @@ fn contextual_agent_target(
     Ok(pane)
 }
 
-/// `worktree` subcommands: add, remove, and list git-worktree workspaces (#22).
 async fn worktree(socket: &Path, command: cli::WorktreeCommand) -> Result<()> {
     match command {
         cli::WorktreeCommand::Add {
@@ -1369,7 +1326,6 @@ async fn worktree(socket: &Path, command: cli::WorktreeCommand) -> Result<()> {
         } => {
             let layout =
                 commands::layout(commands::request(socket, commands::layout_query()).await?)?;
-            // The repo to branch is the target workspace's root (default: active).
             let ws = match workspace.as_deref() {
                 Some(name) => commands::resolve_workspace(&layout, name)?,
                 None => layout.active_workspace,
@@ -1457,10 +1413,6 @@ async fn worktree(socket: &Path, command: cli::WorktreeCommand) -> Result<()> {
     }
 }
 
-/// Connects to the session daemon at `socket`, starting a local one in the
-/// background when the socket is the local path and nothing answers. A remote
-/// (forwarded) socket is never auto-started here — `remote::resolve_socket`
-/// already ensured the remote daemon is up.
 async fn attach(
     socket: &Path,
     session: &str,
@@ -1468,8 +1420,6 @@ async fn attach(
     remote: bool,
     directory: Option<&Path>,
 ) -> Result<()> {
-    // Only spawn a daemon for this host's own socket; a `--remote` tunnel socket
-    // differs from the local path and must not trigger a local daemon.
     let can_spawn = socket == kodade_cli_daemon::socket_path(session).as_path();
     let stream = connection::connect(socket, session, can_spawn).await?;
     if directory.is_some() {
@@ -1486,7 +1436,6 @@ async fn attach(
     tui(stream, config, session, socket, remote, profiles, directory).await
 }
 
-/// Sets up the terminal, hands the socket to `App`, and always restores it.
 async fn tui(
     stream: UnixStream,
     config: &config::Config,
@@ -1501,11 +1450,7 @@ async fn tui(
     let mut state = app::App::new(config, session, socket.to_path_buf());
     state.set_remote_endpoint(remote);
     let (cols, rows) = crossterm::terminal::size()?;
-    // Collapse the sidebar before the first Hello so a narrow launch starts with
-    // the right pane width (#19).
     state.apply_auto_hide(cols);
-    // Send a versioned Hello, then verify the daemon speaks our protocol before
-    // touching the terminal so a mismatch prints cleanly and exits 1 (#23).
     writer
         .write_all(&encode(&ClientMessage::Hello {
             cols: state.pane_cols(cols),
@@ -1533,9 +1478,6 @@ async fn tui(
             colors: state.theme_colors(),
         })?)
         .await?;
-    // Subscribe so the TUI learns about session-level changes (a rename moves
-    // the socket under it). Subscribed connections receive notifications as
-    // `Event::Notification` instead of `ServerMessage::Notification`.
     writer
         .write_all(&encode(&ClientMessage::Subscribe)?)
         .await?;
@@ -1576,10 +1518,6 @@ async fn tui(
     state.run(&mut term, &mut router, &mut rx, &tx).await
 }
 
-/// Read the daemon's opening `Welcome` and verify its protocol version before
-/// the terminal is put into raw mode. A mismatch (or an `Error`, which is what
-/// the daemon sends when it rejects our `Hello`) prints a message and exits 1
-/// so the user never sees a half-drawn screen (#23).
 async fn handshake(
     lines: &mut tokio::io::Lines<BufReader<tokio::net::unix::OwnedReadHalf>>,
     state: &mut app::App,
@@ -1600,13 +1538,11 @@ async fn handshake(
             Ok(ServerMessage::Error { message }) => {
                 bail!("{message}");
             }
-            // Ignore anything before the Welcome (there should be nothing).
             _ => continue,
         }
     }
 }
 
-/// Create an editable starter without overwriting an existing configuration.
 fn init_config() -> Result<()> {
     use std::io::Write;
     let path = config::config_path();

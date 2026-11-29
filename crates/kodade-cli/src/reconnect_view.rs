@@ -1,5 +1,3 @@
-//! Remember acknowledged view state and restore it without replaying user input.
-
 use kodade_cli_proto::{ClientMessage, LayoutSnapshot, PaneId, TabId, WorkspaceId};
 use std::collections::BTreeMap;
 

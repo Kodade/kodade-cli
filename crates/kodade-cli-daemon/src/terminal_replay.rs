@@ -1,8 +1,3 @@
-//! Bounded ANSI export of a live terminal for daemon handoff.
-//!
-//! The exporter only uses cloned parsers.  Capturing a handoff must never move
-//! an attached client's scrollback viewport or alter its alternate buffer.
-
 use anyhow::{bail, Result};
 
 use super::{PtyCallbacks, PtyParser};
@@ -23,12 +18,10 @@ pub(super) fn terminal_handoff(parser: &PtyParser) -> Result<(Vec<u8>, String)> 
     for switch in [b"\x1b[?47l", b"\x1b[?47h"] {
         copy.process(switch);
         screen.extend_from_slice(switch);
-        // Format grids with absolute addressing before restoring their modes.
         screen.extend_from_slice(b"\x1b[?6l\x1b[r");
         screen.extend_from_slice(copy.screen().state_formatted().as_bytes());
         let (top, bottom, origin) = grid_modes(copy.screen());
         screen.extend_from_slice(format!("\x1b[{};{}r", top + 1, bottom + 1).as_bytes());
-        // DEC save/restore retains each grid's cursor and origin-mode state.
         let current = copy.screen().clone();
         copy.process(b"\x1b8");
         let saved_origin = grid_modes(copy.screen()).2;
@@ -46,8 +39,6 @@ pub(super) fn terminal_handoff(parser: &PtyParser) -> Result<(Vec<u8>, String)> 
     Ok((screen, history))
 }
 
-// vt100's formatter preserves delayed wrapping by redrawing the last cell.
-// Its CUP coordinates are absolute; DEC origin mode makes them margin-relative.
 fn append_cursor(output: &mut Vec<u8>, screen: &vt100::Screen, top: u16, origin: bool) {
     output.extend_from_slice(if origin { b"\x1b[?6h" } else { b"\x1b[?6l" });
     output.extend_from_slice(b"\x1b[m");
@@ -82,8 +73,6 @@ fn append_cursor(output: &mut Vec<u8>, screen: &vt100::Screen, top: u16, origin:
     output.extend_from_slice(screen.attributes_formatted().as_bytes());
 }
 
-/// vt100 intentionally keeps margins and origin mode private. Probe a clone
-/// with cursor addressing, whose documented behavior exposes both settings.
 fn grid_modes(screen: &vt100::Screen) -> (u16, u16, bool) {
     let (rows, cols) = screen.size();
     let mut probe = vt100::Parser::new(rows, cols, 0);
@@ -114,8 +103,6 @@ fn history_ansi(parser: &mut PtyParser) -> String {
     let mut bytes = 0;
     let mut pending_bytes = 0;
     let mut previous_wrapped = false;
-    // Walk backwards and stop at the byte budget. Large scrollback must not
-    // allocate an unbounded ANSI copy just to throw most of it away.
     for index in (0..max).rev() {
         parser.screen_mut().set_scrollback(max - index);
         let wrapped = parser.screen().row_wrapped(0);
@@ -135,8 +122,6 @@ fn history_ansi(parser: &mut PtyParser) -> String {
             false
         };
         if continuation {
-            // Commit delayed wrapping before a formatter that addresses the
-            // row from column zero; erase the temporary default cell.
             let mut wrapped_row = b" \x08\x1b[X".to_vec();
             wrapped_row.extend(row);
             row = wrapped_row;
@@ -160,13 +145,9 @@ fn history_ansi(parser: &mut PtyParser) -> String {
     kept.reverse();
     let mut history: Vec<u8> = kept.concat();
     if !history.is_empty() {
-        // A history row wrapping into the live grid needs a printable byte to
-        // commit that wrap. The temporary cell is erased by screen replay.
         if previous_wrapped {
             history.extend_from_slice(b" \r");
         }
-        // Move every captured row into scrollback before repainting the live
-        // grid; clearing that grid must not erase the newest history rows.
         for _ in 1..rows {
             history.extend_from_slice(b"\r\n");
         }

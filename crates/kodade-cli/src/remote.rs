@@ -1,12 +1,3 @@
-//! Remote mode: attach to a Ködade CLI daemon on another host over an
-//! SSH-forwarded Unix socket (#23).
-//!
-//! No credential handling and no new dependencies: everything runs through the
-//! user's `ssh` (their config, agent, and keys). A multiplexed control master
-//! keeps the extra `ssh` round-trips cheap, and OpenSSH's Unix-to-Unix `-L`
-//! forwarding bridges the remote socket to a local one that the rest of the CLI
-//! treats exactly like a local daemon.
-
 use std::{
     path::{Path, PathBuf},
     process::Stdio,
@@ -21,18 +12,12 @@ use tokio::{net::UnixStream, process::Command};
 use crate::cli;
 use crate::update;
 
-/// Install one-liner shown when the remote host has no `kodade-cli` on its PATH.
-/// Mirrors README's install section.
 const INSTALL_HINT: &str =
     "curl -fsSL https://raw.githubusercontent.com/Kodade/kodade-cli/main/install.sh | sh";
 
-/// How long to wait for the forwarded local socket to accept a connection.
 const TUNNEL_TIMEOUT: Duration = Duration::from_secs(10);
 const REMOTE_INSTALL: &str = "\"$HOME/.local/bin/kodade-cli\"";
 
-/// A live SSH forward. Dropping it stops forwarding and removes the local
-/// socket file; the control master lingers (`ControlPersist`) so a reconnect is
-/// cheap.
 pub struct Tunnel {
     child: tokio::process::Child,
     endpoint: ForwardPath,
@@ -40,19 +25,11 @@ pub struct Tunnel {
 
 impl Drop for Tunnel {
     fn drop(&mut self) {
-        // End forwarding and clear the stale socket file. The persisted control
-        // master is left for `ControlPersist` to reap so re-running `--remote`
-        // reconnects without a fresh handshake.
         let _ = self.child.start_kill();
-        // ForwardPath owns only this instance's exclusively allocated directory.
         let _ = &self.endpoint;
     }
 }
 
-/// Resolve the socket the client should connect to. Local sessions return the
-/// daemon socket directly; `--remote` sets up (or reuses) an SSH forward and
-/// returns the local end of it. Every socket-using code path funnels through
-/// here so `--remote` applies uniformly (#23).
 pub async fn resolve_socket(cli: &cli::Cli) -> Result<(PathBuf, Option<Tunnel>)> {
     match cli.remote.as_deref() {
         None => Ok((
@@ -68,20 +45,15 @@ pub async fn resolve_socket(cli: &cli::Cli) -> Result<(PathBuf, Option<Tunnel>)>
     }
 }
 
-/// Directory Ködade CLI keeps its sockets and control paths in (the parent of
-/// the local session socket).
 fn runtime_dir() -> PathBuf {
     let normal = kodade_cli_daemon::socket_path("default")
         .parent()
         .map(Path::to_path_buf)
         .unwrap_or_else(|| PathBuf::from("/tmp"))
         .join("ssh");
-    // OpenSSH expands %C to 40 bytes and appends a temporary suffix. Leave
-    // room under both macOS's 104-byte and Linux's 108-byte sockaddr limits.
     if normal.as_os_str().len() <= 35 {
         normal
     } else {
-        // SAFETY: geteuid takes no arguments, touches no memory and cannot fail.
         let uid = unsafe { libc::geteuid() };
         PathBuf::from(format!("/tmp/kodade-ssh-{uid}"))
     }
@@ -96,7 +68,6 @@ fn ensure_runtime_dir() -> Result<()> {
         .create(&path)?;
     let metadata = std::fs::symlink_metadata(&path)?;
     if !metadata.is_dir()
-        // SAFETY: geteuid takes no arguments, touches no memory and cannot fail.
         || metadata.uid() != unsafe { libc::geteuid() }
         || metadata.permissions().mode() & 0o077 != 0
     {
@@ -110,7 +81,6 @@ fn ensure_runtime_dir() -> Result<()> {
 
 static FORWARD_SEQUENCE: AtomicU64 = AtomicU64::new(0);
 
-/// Every forward owns a short, private directory, even for the same host/session.
 struct ForwardPath(PathBuf);
 
 impl ForwardPath {
@@ -151,7 +121,6 @@ fn local_socket_path(_host: &str, _session: &str) -> PathBuf {
         .join("s.sock")
 }
 
-/// OpenSSH joins remote argv into a shell command; quote nonliteral words.
 fn remote_word(word: &str) -> String {
     if !word.is_empty()
         && word
@@ -174,13 +143,10 @@ pub(crate) fn validate_host(host: &str) -> Result<()> {
     Ok(())
 }
 
-/// The SSH control-master socket template (`%C` expands to a per-connection
-/// hash). Shared by every `ssh` call so they multiplex over one connection.
 fn control_path() -> PathBuf {
     runtime_dir().join("cm-%C")
 }
 
-/// The shared control-master options every `ssh` invocation carries.
 fn control_opts(control_path: &str) -> Vec<String> {
     vec![
         "-o".into(),
@@ -196,7 +162,6 @@ fn control_opts(control_path: &str) -> Vec<String> {
     ]
 }
 
-/// `ssh <control-opts> HOST kodade-cli --version` — probes for the remote binary.
 pub fn version_args(control_path: &str, host: &str) -> Vec<String> {
     let mut args = control_opts(control_path);
     args.push(host.to_string());
@@ -213,8 +178,6 @@ fn remote_binary_command(args: &[&str]) -> String {
     format!("if [ -x {REMOTE_INSTALL} ]; then exec {REMOTE_INSTALL} {args}; else exec kodade-cli {args}; fi")
 }
 
-/// `ssh <control-opts> HOST kodade-cli session path -s NAME` — asks for the
-/// remote daemon's socket path.
 pub fn socket_path_args(control_path: &str, host: &str, session: &str) -> Vec<String> {
     let mut args = control_opts(control_path);
     args.push(host.to_string());
@@ -222,8 +185,6 @@ pub fn socket_path_args(control_path: &str, host: &str, session: &str) -> Vec<St
     args
 }
 
-/// `ssh -f <control-opts> HOST kodade-cli daemon NAME` — starts the remote
-/// daemon detached when one is not already running.
 pub fn start_daemon_args(control_path: &str, host: &str, session: &str) -> Vec<String> {
     let mut args = control_opts(control_path);
     args.push(host.to_string());
@@ -234,8 +195,6 @@ pub fn start_daemon_args(control_path: &str, host: &str, session: &str) -> Vec<S
     args
 }
 
-/// `ssh -N -L LOCAL:REMOTE <control-opts> HOST` — forwards the remote socket to
-/// a local one (OpenSSH Unix-to-Unix forwarding).
 pub fn tunnel_args(control_path: &str, host: &str, local: &str, remote: &str) -> Vec<String> {
     let mut args = vec![
         "-N".to_string(),
@@ -249,8 +208,6 @@ pub fn tunnel_args(control_path: &str, host: &str, local: &str, remote: &str) ->
     args
 }
 
-/// `ssh <control-opts> HOST kodade-cli <remote-args...>` — run a remote CLI
-/// command over the control connection (used by remote `session` verbs).
 pub fn run_args(control_path: &str, host: &str, remote_args: &[&str]) -> Vec<String> {
     let mut args = control_opts(control_path);
     args.push(host.to_string());
@@ -274,23 +231,16 @@ fn upload_args(
 ) -> Vec<String> {
     let mut args = control_opts(control_path);
     args.push(host.into());
-    // Values originate from a verified local artifact / package metadata, and
-    // are constrained to digits or a semantic version before interpolation.
     args.push(format!(
         "set -eu; umask 077; dest=\"$HOME/.local/bin/kodade-cli\"; dir=\"${{dest%/*}}\"; mkdir -p \"$dir\"; tmp=$(mktemp \"$dir/.kodade-cli.XXXXXX\"); trap 'rm -f \"$tmp\"' EXIT HUP INT TERM; cat >\"$tmp\"; bytes=$(wc -c <\"$tmp\" | tr -d '[:space:]'); [ \"$bytes\" = \"{expected_bytes}\" ]; if command -v sha256sum >/dev/null 2>&1; then actual=$(sha256sum \"$tmp\" | awk '{{print $1}}'); else actual=$(shasum -a 256 \"$tmp\" | awk '{{print $1}}'); fi; [ \"$actual\" = \"{expected_sha256}\" ]; chmod 755 \"$tmp\"; LC_ALL=C \"$tmp\" --version | grep -Fx \"kodade-cli {expected_version}\" >/dev/null; mv -f \"$tmp\" \"$dest\"; trap - EXIT"
     ));
     args
 }
 
-/// Explicitly prepare a remote Unix host. No reconnect path calls this: it
-/// only runs from `machine add --install` or `machine prepare --install`.
 pub async fn prepare_machine(host: &str, install: bool) -> Result<()> {
     prepare_machine_with_fetch(host, install, update::fetch).await
 }
 
-/// Keeps release retrieval replaceable only inside this module's tests. Every
-/// caller still flows through release metadata selection, SHA256 validation,
-/// archive extraction, and remote staged verification.
 async fn prepare_machine_with_fetch<F>(host: &str, install: bool, fetch: F) -> Result<()>
 where
     F: Fn(&str) -> Result<Vec<u8>>,
@@ -388,8 +338,6 @@ async fn upload_binary(
     upload_to_child(child, binary, deadline, host).await
 }
 
-// Drain diagnostics while uploading: a remote process may fill stderr before
-// reading stdin. One deadline covers both backpressure and process completion.
 async fn upload_to_child(
     mut child: tokio::process::Child,
     binary: &[u8],
@@ -457,7 +405,6 @@ fn arch_to_target(value: &str) -> Result<&'static str> {
     }
 }
 
-/// Run an `ssh` invocation, returning its captured stdout on success.
 async fn ssh_output(args: &[String]) -> Result<std::process::Output> {
     tokio::time::timeout(
         Duration::from_secs(30),
@@ -472,8 +419,6 @@ async fn ssh_output(args: &[String]) -> Result<std::process::Output> {
     .context("run ssh")
 }
 
-/// Set up (or reuse) the SSH forward for `host`/`session` and return the local
-/// socket plus the tunnel guard.
 pub async fn connect_endpoint(host: &str, session: &str) -> Result<(PathBuf, Tunnel)> {
     validate_host(host)?;
     crate::cli::session_name(session).map_err(anyhow::Error::msg)?;
@@ -481,7 +426,6 @@ pub async fn connect_endpoint(host: &str, session: &str) -> Result<(PathBuf, Tun
     let control = control_path();
     let control = control.to_string_lossy().to_string();
 
-    // (a) Verify the remote binary exists before anything else.
     let probe = ssh_output(&version_args(&control, host)).await?;
     if !probe.status.success() {
         bail!(
@@ -490,11 +434,8 @@ pub async fn connect_endpoint(host: &str, session: &str) -> Result<(PathBuf, Tun
         );
     }
 
-    // Start the remote daemon if needed. It is a no-op / harmless error when one
-    // already owns the session, so ignore the exit status.
     let _ = ssh_output(&start_daemon_args(&control, host, session)).await;
 
-    // (b) Ask the remote for its socket path.
     let path_out = ssh_output(&socket_path_args(&control, host, session)).await?;
     if !path_out.status.success() {
         bail!("could not read the remote socket path from {host}");
@@ -504,7 +445,6 @@ pub async fn connect_endpoint(host: &str, session: &str) -> Result<(PathBuf, Tun
         bail!("{host} returned an invalid Unix socket path");
     }
 
-    // (c) Forward the remote socket to a fresh local one.
     let endpoint = ForwardPath::allocate(host, session)?;
     let local_socket = endpoint.0.clone();
     let child = Command::new("ssh")
@@ -519,7 +459,6 @@ pub async fn connect_endpoint(host: &str, session: &str) -> Result<(PathBuf, Tun
         .context("start ssh tunnel")?;
     let mut tunnel = Tunnel { child, endpoint };
 
-    // (d) Wait for the forwarded socket to accept a connection.
     let deadline = Instant::now() + TUNNEL_TIMEOUT;
     loop {
         if UnixStream::connect(&local_socket).await.is_ok() {
@@ -538,9 +477,6 @@ pub async fn connect_endpoint(host: &str, session: &str) -> Result<(PathBuf, Tun
     }
 }
 
-/// Handle `session` subcommands under `--remote`: run them on the host over the
-/// control connection. `session ls` output is prefixed with `host:` so it is
-/// clear which machine each session belongs to (#23, item 3).
 pub async fn run_session(host: &str, session: &str, command: &cli::SessionCommand) -> Result<()> {
     validate_host(host)?;
     crate::cli::session_name(session).map_err(anyhow::Error::msg)?;
@@ -548,9 +484,7 @@ pub async fn run_session(host: &str, session: &str, command: &cli::SessionComman
     let control = control_path();
     let control = control.to_string_lossy().to_string();
     let (remote_args, prefix): (Vec<&str>, bool) = match command {
-        // `-s NAME` keeps the remote path scoped to the requested session.
         cli::SessionCommand::Path => (vec!["session", "path", "-s", session], false),
-        // `ls` describes the host's sessions, so prefix each line with it.
         cli::SessionCommand::Ls { json } => {
             let mut args = vec!["session", "ls"];
             if *json {
@@ -594,7 +528,6 @@ pub async fn run_session(host: &str, session: &str, command: &cli::SessionComman
     Ok(())
 }
 
-/// Diagnose a remote endpoint without installing or starting its daemon.
 pub async fn run_doctor(host: &str, session: &str, json: bool) -> Result<()> {
     validate_host(host)?;
     ensure_runtime_dir()?;
@@ -713,12 +646,10 @@ mod tests {
             .unwrap()
             .contains("session path"));
 
-        // The daemon starter forwards detached (`-f`) and names the session.
         let start = start_daemon_args(cp, host, "work");
         assert!(start.last().unwrap().contains("nohup sh -c"));
         assert!(start.last().unwrap().ends_with("2>&1 &"));
 
-        // The forward is Unix-to-Unix: `-N -L local:remote`.
         let tunnel = tunnel_args(cp, host, "/tmp/local.sock", "/run/remote.sock");
         assert_eq!(tunnel[0], "-N");
         assert_eq!(tunnel[1], "-L");
@@ -814,7 +745,6 @@ mod tests {
         let c = local_socket_path("root@box:22", "work");
         assert_ne!(a, b);
         assert_ne!(a, c);
-        // The filesystem-hostile characters are sanitized out of the file name.
         let name = c.file_name().unwrap().to_string_lossy().into_owned();
         assert!(!name.contains('@'));
         assert!(!name.contains(':'));

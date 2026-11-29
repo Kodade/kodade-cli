@@ -1,5 +1,3 @@
-//! Fetch image revisions separately from layouts and map them into pane bounds.
-
 use anyhow::Result;
 use base64::{engine::general_purpose::STANDARD, Engine};
 use kodade_cli_proto::{
@@ -83,8 +81,6 @@ impl Renderer {
         }
     }
 
-    /// Call after the cell frame. Queries run independently; a slow image never
-    /// blocks input. `None` hides placements while a modal covers the canvas.
     pub fn draw(
         &mut self,
         out: &mut impl Write,
@@ -131,7 +127,6 @@ impl Renderer {
                 continue;
             };
             let bytes = image.data.len();
-            // Only evict unused revisions; never thrash two large visible panes.
             let stale: Vec<_> = self
                 .assets
                 .keys()
@@ -294,7 +289,6 @@ fn valid_asset(image: &ImageData) -> bool {
     }
 }
 
-/// Crop pixels and cells together, so off-screen rows never spill into chrome.
 fn clip(source: &ImagePlacement, inner: Rect) -> Option<(ImagePlacement, Rect)> {
     let x = i32::from(source.col);
     let y = source.row;

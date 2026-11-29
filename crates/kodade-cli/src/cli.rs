@@ -1,9 +1,3 @@
-//! Command-line surface for the `kodade-cli` binary.
-//!
-//! clap owns parsing, help, and `--version`; `main.rs` only dispatches the
-//! parsed tree. Every read command accepts `--json` so scripts can consume the
-//! proto snapshots directly.
-
 use std::path::PathBuf;
 
 use clap::{Parser, Subcommand, ValueEnum};
@@ -34,7 +28,7 @@ pub const DEFAULT_SESSION: &str = "default";
     long_about = "Ködade CLI — a terminal workspace for agent CLIs.\n\nWith no arguments, open or reuse a workspace for the current directory.\nUse --session NAME to resume a session without directory selection."
 )]
 pub struct Cli {
-    /// Session to attach to or query.
+    #[arg(help = "Session to attach to or query")]
     #[arg(
         short = 's',
         long = "session",
@@ -45,12 +39,13 @@ pub struct Cli {
     )]
     pub session: String,
 
-    /// Attach to or query a daemon on `USER@HOST` over an SSH-forwarded socket
-    /// instead of the local one (#23). Requires `kodade-cli` on the remote host.
+    #[arg(
+        help = "Attach to or query a daemon on `USER@HOST` over an SSH-forwarded socket instead of the local one (#23). Requires `kodade-cli` on the remote host"
+    )]
     #[arg(long = "remote", global = true, value_name = "USER@HOST")]
     pub remote: Option<String>,
 
-    /// Use this daemon socket directly (overrides inherited pane context).
+    #[arg(help = "Use this daemon socket directly (overrides inherited pane context)")]
     #[arg(long, global = true, value_name = "PATH", conflicts_with = "remote")]
     pub socket: Option<PathBuf>,
 
@@ -60,26 +55,28 @@ pub struct Cli {
 
 #[derive(Debug, Subcommand, PartialEq, Eq)]
 pub enum Command {
-    /// Check the selected release channel or install a verified standalone update.
+    #[command(
+        about = "Check the selected release channel or install a verified standalone update"
+    )]
     Update {
         #[arg(long)]
         check: bool,
         #[arg(long, value_parser = ["stable", "preview"])]
         channel: Option<String>,
-        /// Print the persisted update channel and exit.
+        #[arg(help = "Print the persisted update channel and exit")]
         #[arg(long, conflicts_with_all = ["check", "install_to"])]
         show_channel: bool,
         #[arg(long, conflicts_with = "check")]
         install_to: Option<PathBuf>,
     },
-    /// Manage local, versioned command extensions.
+    #[command(about = "Manage local, versioned command extensions")]
     Plugin {
         #[command(subcommand)]
         command: PluginCommand,
     },
-    /// Run the session daemon (started automatically when attaching).
+    #[command(about = "Run the session daemon (started automatically when attaching)")]
     Daemon {
-        /// Session name; defaults to the global --session value.
+        #[arg(help = "Session name; defaults to the global --session value")]
         #[arg(value_parser = session_name)]
         session: Option<String>,
         #[arg(long, hide = true)]
@@ -93,138 +90,140 @@ pub enum Command {
         #[arg(long, hide = true)]
         hook_socket: Option<PathBuf>,
     },
-    /// Diagnose configuration, tools, and daemon health without starting a session.
+    #[command(
+        about = "Diagnose configuration, tools, and daemon health without starting a session"
+    )]
     #[command(visible_alias = "status")]
     Doctor {
         #[arg(long)]
         json: bool,
     },
-    /// List workspaces, tabs, panes, and their states.
+    #[command(about = "List workspaces, tabs, panes, and their states")]
     Ls {
-        /// Print the layout snapshot as JSON.
+        #[arg(help = "Print the layout snapshot as JSON")]
         #[arg(long)]
         json: bool,
     },
-    /// Inspect and control agent panes.
+    #[command(about = "Inspect and control agent panes")]
     Agent {
         #[command(subcommand)]
         command: AgentCommand,
     },
-    /// Send text to a pane, followed by a newline.
+    #[command(about = "Send text to a pane, followed by a newline")]
     Send {
         #[arg(value_name = "PANE", value_parser = pane_id)]
         pane: PaneId,
         #[arg(value_name = "TEXT", allow_hyphen_values = true)]
         text: String,
-        /// Send the text without a trailing newline.
+        #[arg(help = "Send the text without a trailing newline")]
         #[arg(long)]
         no_newline: bool,
     },
-    /// Create a workspace with an optional root directory; prints its id.
+    #[command(about = "Create a workspace with an optional root directory; prints its id")]
     New {
-        /// Workspace name. Selects the workspace if one already has this name.
+        #[arg(help = "Workspace name. Selects the workspace if one already has this name")]
         #[arg(short = 'w', long = "workspace", value_name = "NAME")]
         workspace: String,
-        /// Root directory new panes in the workspace start in.
+        #[arg(help = "Root directory new panes in the workspace start in")]
         #[arg(value_name = "PATH")]
         path: Option<PathBuf>,
     },
-    /// Run a command in a new pane through the login shell; prints the pane id.
+    #[command(about = "Run a command in a new pane through the login shell; prints the pane id")]
     Run {
-        /// Workspace name or id to run in (defaults to the active workspace).
+        #[arg(help = "Workspace name or id to run in (defaults to the active workspace)")]
         #[arg(short = 'w', long = "workspace", value_name = "NAME")]
         workspace: Option<String>,
-        /// Tab name or id to run in (defaults to a new tab).
+        #[arg(help = "Tab name or id to run in (defaults to a new tab)")]
         #[arg(short = 't', long = "tab", value_name = "TAB")]
         tab: Option<String>,
-        /// Pane title (defaults to the command's basename).
+        #[arg(help = "Pane title (defaults to the command's basename)")]
         #[arg(long = "name", value_name = "NAME")]
         name: Option<String>,
-        /// The command and its arguments, after `--`.
+        #[arg(help = "The command and its arguments, after `--`")]
         #[arg(last = true, required = true, value_name = "CMD")]
         command: Vec<String>,
     },
-    /// Split the focused (or given) pane into a new pane; prints the pane id.
+    #[command(about = "Split the focused (or given) pane into a new pane; prints the pane id")]
     Split {
-        /// Split downward instead of to the right.
+        #[arg(help = "Split downward instead of to the right")]
         #[arg(long)]
         down: bool,
-        /// Pane to split (defaults to the focused pane).
+        #[arg(help = "Pane to split (defaults to the focused pane)")]
         #[arg(short = 'p', long = "pane", value_name = "PANE", value_parser = pane_id)]
         pane: Option<PaneId>,
-        /// Optional command to run in the new pane, after `--`.
+        #[arg(help = "Optional command to run in the new pane, after `--`")]
         #[arg(last = true, value_name = "CMD")]
         command: Vec<String>,
     },
-    /// Open a new tab in a workspace; prints the new pane id.
+    #[command(about = "Open a new tab in a workspace; prints the new pane id")]
     NewTab {
-        /// Workspace name or id (defaults to the active workspace).
+        #[arg(help = "Workspace name or id (defaults to the active workspace)")]
         #[arg(short = 'w', long = "workspace", value_name = "NAME")]
         workspace: Option<String>,
-        /// Pane title for the new tab.
+        #[arg(help = "Pane title for the new tab")]
         #[arg(long = "name", value_name = "NAME")]
         name: Option<String>,
     },
-    /// Manage git-worktree workspaces (#22).
+    #[command(about = "Manage git-worktree workspaces (#22)")]
     Worktree {
         #[command(subcommand)]
         command: WorktreeCommand,
     },
-    /// Stop the session and its daemon.
+    #[command(about = "Stop the session and its daemon")]
     KillSession,
-    /// Inspect the configuration file.
+    #[command(about = "Inspect the configuration file")]
     Config {
         #[command(subcommand)]
         command: ConfigCommand,
     },
-    /// Print the key bindings, generated from the current config.
+    #[command(about = "Print the key bindings, generated from the current config")]
     Keys {
-        /// Print the bindings as JSON instead of aligned text.
+        #[arg(help = "Print the bindings as JSON instead of aligned text")]
         #[arg(long)]
         json: bool,
     },
-    /// Print or install agent CLI integrations.
+    #[command(about = "Print or install agent CLI integrations")]
     Integrate {
         #[command(subcommand)]
         target: IntegrateCommand,
     },
-    /// Inspect and control panes.
+    #[command(about = "Inspect and control panes")]
     Pane {
         #[command(subcommand)]
         command: PaneCommand,
     },
-    /// Inspect and control tabs (TAB is a name or an id).
+    #[command(about = "Inspect and control tabs (TAB is a name or an id)")]
     Tab {
         #[command(subcommand)]
         command: TabCommand,
     },
-    /// Inspect and control workspaces (WS is a name or an id).
+    #[command(about = "Inspect and control workspaces (WS is a name or an id)")]
     Workspace {
         #[command(subcommand)]
         command: WorkspaceCommand,
     },
-    /// Inspect and control sessions.
+    #[command(about = "Inspect and control sessions")]
     Session {
         #[command(subcommand)]
         command: SessionCommand,
     },
-    /// Manage saved SSH machine profiles stored on this client.
+    #[command(about = "Manage saved SSH machine profiles stored on this client")]
     Machine {
         #[command(subcommand)]
         command: MachineCommand,
     },
-    /// Export or apply a session layout (the persistence JSON).
+    #[command(about = "Export or apply a session layout (the persistence JSON)")]
     Layout {
         #[command(subcommand)]
         command: LayoutCommand,
     },
-    /// Stream session events until interrupted.
+    #[command(about = "Stream session events until interrupted")]
     Events {
-        /// Print each event as a JSON object instead of a text line.
+        #[arg(help = "Print each event as a JSON object instead of a text line")]
         #[arg(long)]
         json: bool,
     },
-    /// Print a shell completion script.
+    #[command(about = "Print a shell completion script")]
     Completion {
         #[arg(value_name = "SHELL")]
         shell: clap_complete::Shell,
@@ -233,75 +232,76 @@ pub enum Command {
 
 #[derive(Debug, Subcommand, PartialEq, Eq)]
 pub enum PaneCommand {
-    /// Paste a PNG path without submitting. With no PATH, use the host clipboard.
+    #[command(about = "Paste a PNG path without submitting. With no PATH, use the host clipboard")]
     PasteImage {
         #[arg(value_name = "PANE", value_parser = pane_id)]
         pane: PaneId,
         #[arg(value_name = "PATH")]
         path: Option<PathBuf>,
     },
-    /// Print a pane's text. Defaults to the visible screen; `--scrollback`
-    /// includes the full history and `--lines N` keeps only the last N lines.
+    #[command(
+        about = "Print a pane's text. Defaults to the visible screen; `--scrollback` includes the full history and `--lines N` keeps only the last N lines"
+    )]
     Read {
         #[arg(value_name = "PANE", value_parser = pane_id)]
         pane: PaneId,
-        /// Keep only the last N lines.
+        #[arg(help = "Keep only the last N lines")]
         #[arg(long, value_name = "N")]
         lines: Option<usize>,
-        /// Include the full scrollback, not just the visible screen.
+        #[arg(help = "Include the full scrollback, not just the visible screen")]
         #[arg(long)]
         scrollback: bool,
     },
-    /// List the panes of the active tab.
+    #[command(about = "List the panes of the active tab")]
     Ls {
-        /// Print the pane snapshots as JSON.
+        #[arg(help = "Print the pane snapshots as JSON")]
         #[arg(long)]
         json: bool,
     },
-    /// Send key names (`Enter`, `C-c`, `M-x`, `F5`) or literal text to a pane.
-    ///
-    /// A capitalized word that is not a known key name is an error; pass
-    /// `--literal` to send such text verbatim.
+    #[command(
+        about = "Send key names (`Enter`, `C-c`, `M-x`, `F5`) or literal text to a pane",
+        long_about = "Send key names (`Enter`, `C-c`, `M-x`, `F5`) or literal text to a pane.\n\nA capitalized word that is not a known key name is an error; pass `--literal` to send such text verbatim."
+    )]
     SendKeys {
         #[arg(value_name = "PANE", value_parser = pane_id)]
         pane: PaneId,
-        /// Send every argument as text, joined by spaces (no key names).
+        #[arg(help = "Send every argument as text, joined by spaces (no key names)")]
         #[arg(short = 'l', long)]
         literal: bool,
         #[arg(value_name = "KEYS", required = true, allow_hyphen_values = true)]
         keys: Vec<String>,
     },
-    /// Close a pane.
+    #[command(about = "Close a pane")]
     Kill {
         #[arg(value_name = "PANE", value_parser = pane_id)]
         pane: PaneId,
     },
-    /// Focus a pane, activating its tab and workspace.
+    #[command(about = "Focus a pane, activating its tab and workspace")]
     Focus {
         #[arg(value_name = "PANE", value_parser = pane_id)]
         pane: PaneId,
     },
-    /// Toggle zoom on a pane's tab, with that pane focused.
+    #[command(about = "Toggle zoom on a pane's tab, with that pane focused")]
     Zoom {
         #[arg(value_name = "PANE", value_parser = pane_id)]
         pane: PaneId,
     },
-    /// Swap a pane with its neighbour in a direction.
+    #[command(about = "Swap a pane with its neighbour in a direction")]
     Swap {
         #[arg(value_name = "PANE", value_parser = pane_id)]
         pane: PaneId,
         #[arg(value_name = "DIRECTION")]
         direction: DirectionArg,
     },
-    /// Move a pane into another tab.
+    #[command(about = "Move a pane into another tab")]
     Move {
         #[arg(value_name = "PANE", value_parser = pane_id)]
         pane: PaneId,
-        /// Destination tab name or id.
+        #[arg(help = "Destination tab name or id")]
         #[arg(short = 't', long = "tab", value_name = "TAB")]
         tab: String,
     },
-    /// Resize a pane by N cells in a direction.
+    #[command(about = "Resize a pane by N cells in a direction")]
     Resize {
         #[arg(value_name = "PANE", value_parser = pane_id)]
         pane: PaneId,
@@ -310,21 +310,22 @@ pub enum PaneCommand {
         #[arg(value_name = "N", allow_hyphen_values = true)]
         cells: i16,
     },
-    /// Wait until a pane's visible screen contains TEXT.
-    ///
-    /// The match is a plain substring unless `--regex` is set.
+    #[command(
+        about = "Wait until a pane's visible screen contains TEXT",
+        long_about = "Wait until a pane's visible screen contains TEXT.\n\nThe match is a plain substring unless `--regex` is set."
+    )]
     WaitOutput {
         #[arg(value_name = "PANE", value_parser = pane_id)]
         pane: PaneId,
         #[arg(long = "match", value_name = "TEXT", allow_hyphen_values = true)]
         text: String,
-        /// Match TEXT as a regular expression instead of a literal substring.
+        #[arg(help = "Match TEXT as a regular expression instead of a literal substring")]
         #[arg(long)]
         regex: bool,
-        /// Search the full scrollback instead of only the visible screen.
+        #[arg(help = "Search the full scrollback instead of only the visible screen")]
         #[arg(long)]
         scrollback: bool,
-        /// Give up after S seconds and exit 2.
+        #[arg(help = "Give up after S seconds and exit 2")]
         #[arg(long, value_name = "S")]
         timeout: Option<u64>,
     },
@@ -332,33 +333,33 @@ pub enum PaneCommand {
 
 #[derive(Debug, Subcommand, PartialEq, Eq)]
 pub enum TabCommand {
-    /// List the tabs of the active workspace.
+    #[command(about = "List the tabs of the active workspace")]
     Ls {
         #[arg(long)]
         json: bool,
     },
-    /// Open a new tab; prints its pane id.
+    #[command(about = "Open a new tab; prints its pane id")]
     New {
-        /// Workspace name or id (defaults to the active workspace).
+        #[arg(help = "Workspace name or id (defaults to the active workspace)")]
         #[arg(short = 'w', long = "workspace", value_name = "NAME")]
         workspace: Option<String>,
-        /// Pane title for the new tab.
+        #[arg(help = "Pane title for the new tab")]
         #[arg(long = "name", value_name = "NAME")]
         name: Option<String>,
     },
-    /// Close a tab and its panes.
+    #[command(about = "Close a tab and its panes")]
     Close {
         #[arg(value_name = "TAB")]
         tab: String,
     },
-    /// Rename a tab.
+    #[command(about = "Rename a tab")]
     Rename {
         #[arg(value_name = "TAB")]
         tab: String,
         #[arg(value_name = "NAME", allow_hyphen_values = true)]
         name: String,
     },
-    /// Activate a tab.
+    #[command(about = "Activate a tab")]
     Select {
         #[arg(value_name = "TAB")]
         tab: String,
@@ -367,43 +368,43 @@ pub enum TabCommand {
 
 #[derive(Debug, Subcommand, PartialEq, Eq)]
 pub enum WorkspaceCommand {
-    /// List workspaces.
+    #[command(about = "List workspaces")]
     Ls {
         #[arg(long)]
         json: bool,
     },
-    /// Create a workspace with an optional root directory; prints its id.
+    #[command(about = "Create a workspace with an optional root directory; prints its id")]
     New {
         #[arg(value_name = "NAME")]
         name: String,
         #[arg(value_name = "PATH")]
         path: Option<PathBuf>,
-        /// Environment inherited by panes created in this workspace (KEY=VALUE).
+        #[arg(help = "Environment inherited by panes created in this workspace (KEY=VALUE)")]
         #[arg(long = "env", value_name = "KEY=VALUE", value_parser = env_assignment)]
         env: Vec<(String, String)>,
     },
-    /// Close a workspace and its tabs.
+    #[command(about = "Close a workspace and its tabs")]
     Close {
         #[arg(value_name = "WS")]
         workspace: String,
     },
-    /// Rename a workspace.
+    #[command(about = "Rename a workspace")]
     Rename {
         #[arg(value_name = "WS")]
         workspace: String,
         #[arg(value_name = "NAME", allow_hyphen_values = true)]
         name: String,
     },
-    /// Activate a workspace.
+    #[command(about = "Activate a workspace")]
     Select {
         #[arg(value_name = "WS")]
         workspace: String,
     },
-    /// Set a workspace's sidebar color, or `off` to clear it (#19).
+    #[command(about = "Set a workspace's sidebar color, or `off` to clear it (#19)")]
     Color {
         #[arg(value_name = "WS")]
         workspace: String,
-        /// A `#rrggbb` hex color, or `off`.
+        #[arg(help = "A `#rrggbb` hex color, or `off`")]
         #[arg(value_name = "HEX|off")]
         color: String,
     },
@@ -411,27 +412,28 @@ pub enum WorkspaceCommand {
 
 #[derive(Debug, Subcommand, PartialEq, Eq)]
 pub enum SessionCommand {
-    /// Print the daemon socket path for the session. `--remote` prints the
-    /// remote host's path (used to set up the forwarded socket).
+    #[command(
+        about = "Print the daemon socket path for the session. `--remote` prints the remote host's path (used to set up the forwarded socket)"
+    )]
     Path,
-    /// List every session socket in the runtime directory and probe it.
+    #[command(about = "List every session socket in the runtime directory and probe it")]
     Ls {
         #[arg(long)]
         json: bool,
     },
-    /// Stop a session (defaults to the current one).
+    #[command(about = "Stop a session (defaults to the current one)")]
     Kill {
         #[arg(value_name = "NAME", value_parser = session_name)]
         name: Option<String>,
     },
-    /// Rename the current session; its socket and state file move with it.
+    #[command(about = "Rename the current session; its socket and state file move with it")]
     Rename {
         #[arg(value_name = "NAME", value_parser = session_name)]
         name: String,
     },
-    /// Replace the running daemon without interrupting pane processes.
+    #[command(about = "Replace the running daemon without interrupting pane processes")]
     Upgrade {
-        /// Replacement executable (defaults to the running binary).
+        #[arg(help = "Replacement executable (defaults to the running binary)")]
         #[arg(long)]
         binary: Option<PathBuf>,
     },
@@ -450,11 +452,11 @@ pub enum MachineCommand {
         label: String,
         #[arg(long = "remote-session")]
         session: Option<String>,
-        /// Download and install a verified standalone binary when the host needs one.
+        #[arg(help = "Download and install a verified standalone binary when the host needs one")]
         #[arg(long)]
         install: bool,
     },
-    /// Check a saved host and optionally install a verified standalone binary.
+    #[command(about = "Check a saved host and optionally install a verified standalone binary")]
     Prepare {
         #[arg(value_name = "PROFILE")]
         id: String,
@@ -479,19 +481,18 @@ pub enum MachineCommand {
 
 #[derive(Debug, Subcommand, PartialEq, Eq)]
 pub enum LayoutCommand {
-    /// Write the session layout as JSON to FILE (default: stdout).
+    #[command(about = "Write the session layout as JSON to FILE (default: stdout)")]
     Export {
         #[arg(value_name = "FILE")]
         file: Option<PathBuf>,
     },
-    /// Rebuild the session layout from a file written by `layout export`.
+    #[command(about = "Rebuild the session layout from a file written by `layout export`")]
     Apply {
         #[arg(value_name = "FILE")]
         file: PathBuf,
     },
 }
 
-/// Direction words accepted by `pane swap` / `pane resize`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
 pub enum DirectionArg {
     Up,
@@ -513,33 +514,37 @@ impl From<DirectionArg> for Direction {
 
 #[derive(Debug, Subcommand, PartialEq, Eq)]
 pub enum AgentCommand {
-    /// Print the versioned local automation guide without connecting to a session.
+    #[command(
+        about = "Print the versioned local automation guide without connecting to a session"
+    )]
     Guide,
-    /// List recognized agents and their states.
+    #[command(about = "List recognized agents and their states")]
     Ls {
-        /// Print the matching pane snapshots as JSON.
+        #[arg(help = "Print the matching pane snapshots as JSON")]
         #[arg(long)]
         json: bool,
     },
-    /// Start a command in a new pane. Never types into an existing shell.
+    #[command(about = "Start a command in a new pane. Never types into an existing shell")]
     Start {
-        /// Workspace name or id (defaults to the active workspace).
+        #[arg(help = "Workspace name or id (defaults to the active workspace)")]
         #[arg(short = 'w', long = "workspace", value_name = "NAME")]
         workspace: Option<String>,
-        /// Open in this tab (or a new tab when omitted).
+        #[arg(help = "Open in this tab (or a new tab when omitted)")]
         #[arg(short = 't', long = "tab", value_name = "TAB")]
         tab: Option<String>,
-        /// Pane title (defaults to the command's basename).
+        #[arg(help = "Pane title (defaults to the command's basename)")]
         #[arg(long, value_name = "NAME")]
         name: Option<String>,
-        /// Print the new pane snapshot as JSON.
+        #[arg(help = "Print the new pane snapshot as JSON")]
         #[arg(long)]
         json: bool,
-        /// Command and arguments, after `--`.
+        #[arg(help = "Command and arguments, after `--`")]
         #[arg(last = true, required = true, value_name = "CMD")]
         command: Vec<String>,
     },
-    /// Read an agent pane by numeric id, unique agent name, pane title, or `current`.
+    #[command(
+        about = "Read an agent pane by numeric id, unique agent name, pane title, or `current`"
+    )]
     Read {
         #[arg(value_name = "TARGET")]
         target: String,
@@ -550,7 +555,7 @@ pub enum AgentCommand {
         #[arg(long)]
         json: bool,
     },
-    /// Send terminal key names or literal text to an agent target.
+    #[command(about = "Send terminal key names or literal text to an agent target")]
     SendKeys {
         #[arg(value_name = "TARGET")]
         target: String,
@@ -559,100 +564,101 @@ pub enum AgentCommand {
         #[arg(value_name = "KEYS", required = true, allow_hyphen_values = true)]
         keys: Vec<String>,
     },
-    /// Submit a sanitized, bracketed prompt to an unblocked recognized agent.
+    #[command(about = "Submit a sanitized, bracketed prompt to an unblocked recognized agent")]
     Prompt {
         #[arg(value_name = "TARGET")]
         target: String,
         #[arg(value_name = "TEXT", allow_hyphen_values = true)]
         text: String,
-        /// Wait for fresh output or a working state, then a settled state.
+        #[arg(help = "Wait for fresh output or a working state, then a settled state")]
         #[arg(long, conflicts_with = "until")]
         wait: bool,
-        /// Wait for fresh activity, then this exact state.
+        #[arg(help = "Wait for fresh activity, then this exact state")]
         #[arg(long, value_name = "STATE", value_parser = agent_state, conflicts_with = "wait")]
         until: Option<AgentStateKind>,
-        /// Give up after S seconds and exit 2 (only valid with --wait/--until).
+        #[arg(help = "Give up after S seconds and exit 2 (only valid with --wait/--until)")]
         #[arg(long, value_name = "S")]
         timeout: Option<u64>,
-        /// Print the final pane snapshot as JSON.
+        #[arg(help = "Print the final pane snapshot as JSON")]
         #[arg(long)]
         json: bool,
     },
-    /// Focus an agent target without attaching the TUI.
+    #[command(about = "Focus an agent target without attaching the TUI")]
     Focus {
         #[arg(value_name = "TARGET")]
         target: String,
         #[arg(long)]
         json: bool,
     },
-    /// Focus a pane and attach the TUI to its session.
+    #[command(about = "Focus a pane and attach the TUI to its session")]
     Attach {
         #[arg(value_name = "TARGET")]
         target: String,
     },
-    /// Rename a pane.
+    #[command(about = "Rename a pane")]
     Rename {
         #[arg(value_name = "TARGET")]
         target: String,
         #[arg(value_name = "NAME", allow_hyphen_values = true)]
         name: String,
     },
-    /// Print a pane's agent state and the reason for it.
+    #[command(about = "Print a pane's agent state and the reason for it")]
     Explain {
         #[arg(value_name = "TARGET")]
         target: String,
-        /// Print the pane snapshot as JSON.
+        #[arg(help = "Print the pane snapshot as JSON")]
         #[arg(long)]
         json: bool,
     },
-    /// Refresh agent-detection manifests from the repo (opt-in network call).
+    #[command(about = "Refresh agent-detection manifests from the repo (opt-in network call)")]
     UpdateManifests,
-    /// Inspect the active manifest cache, or atomically reload local overrides.
+    #[command(about = "Inspect the active manifest cache, or atomically reload local overrides")]
     Manifests {
-        /// Re-read bundled and user override manifests without restarting.
+        #[arg(help = "Re-read bundled and user override manifests without restarting")]
         #[arg(long)]
         reload: bool,
-        /// Print JSON instead of an aligned table.
+        #[arg(help = "Print JSON instead of an aligned table")]
         #[arg(long)]
         json: bool,
     },
-    /// Validate a manifest file against the daemon schema without installing it.
+    #[command(about = "Validate a manifest file against the daemon schema without installing it")]
     ValidateManifest {
         #[arg(value_name = "PATH")]
         path: PathBuf,
     },
-    /// Wait until a pane reaches an agent state; exits 2 on timeout.
+    #[command(about = "Wait until a pane reaches an agent state; exits 2 on timeout")]
     Wait {
         #[arg(value_name = "TARGET")]
         target: String,
-        /// One of: blocked, working, done, idle, unknown.
+        #[arg(help = "One of: blocked, working, done, idle, unknown")]
         #[arg(long, value_name = "STATE", value_parser = agent_state)]
         state: AgentStateKind,
-        /// Give up after S seconds and exit 2.
+        #[arg(help = "Give up after S seconds and exit 2")]
         #[arg(long, value_name = "S")]
         timeout: Option<u64>,
     },
-    /// Report an agent state to the daemon (used by agent hooks).
+    #[command(about = "Report an agent state to the daemon (used by agent hooks)")]
     Report {
         #[arg(value_name = "PANE", value_parser = pane_id)]
         pane: PaneId,
-        /// One of: blocked, working, done, idle, unknown.
+        #[arg(help = "One of: blocked, working, done, idle, unknown")]
         #[arg(value_name = "STATE", value_parser = agent_state)]
         state: AgentStateKind,
-        /// Name recorded as the source of the report.
+        #[arg(help = "Name recorded as the source of the report")]
         #[arg(long, value_name = "NAME", default_value = "cli")]
         source: String,
-        /// Canonical agent name associated with a native conversation id.
+        #[arg(help = "Canonical agent name associated with a native conversation id")]
         #[arg(long, value_name = "AGENT")]
         native_agent: Option<String>,
-        /// Agent-native conversation id reported by an integration hook.
+        #[arg(help = "Agent-native conversation id reported by an integration hook")]
         #[arg(long, value_name = "ID", conflicts_with = "native_session_path")]
         native_session_id: Option<String>,
-        /// Agent-native session path reported by an integration hook.
+        #[arg(help = "Agent-native session path reported by an integration hook")]
         #[arg(long, value_name = "PATH", conflicts_with = "native_session_id")]
         native_session_path: Option<PathBuf>,
-        /// Read one bounded JSON hook payload from a pipe and extract this
-        /// integration's documented native session field.
+        #[arg(
+            help = "Read one bounded JSON hook payload from a pipe and extract this integration's documented native session field"
+        )]
         #[arg(long)]
         hook_json: bool,
     },
@@ -660,44 +666,44 @@ pub enum AgentCommand {
 
 #[derive(Debug, Subcommand, PartialEq, Eq)]
 pub enum WorktreeCommand {
-    /// Add a worktree workspace for BRANCH, rooted in the given workspace's repo.
+    #[command(about = "Add a worktree workspace for BRANCH, rooted in the given workspace's repo")]
     Add {
-        /// Branch to check out (created from `--from` when it does not exist).
+        #[arg(help = "Branch to check out (created from `--from` when it does not exist)")]
         #[arg(value_name = "BRANCH")]
         branch: String,
-        /// Base ref for a new branch (defaults to the repo's current HEAD).
+        #[arg(help = "Base ref for a new branch (defaults to the repo's current HEAD)")]
         #[arg(long = "from", value_name = "REF")]
         from: Option<String>,
-        /// Alias for --from, naming the starting ref explicitly.
+        #[arg(help = "Alias for --from, naming the starting ref explicitly")]
         #[arg(long, value_name = "REF", conflicts_with = "from")]
         base: Option<String>,
-        /// Explicit directory for the new checkout.
+        #[arg(help = "Explicit directory for the new checkout")]
         #[arg(long, value_name = "PATH")]
         path: Option<PathBuf>,
-        /// Workspace whose root repo to branch from (defaults to the active one).
+        #[arg(help = "Workspace whose root repo to branch from (defaults to the active one)")]
         #[arg(short = 'w', long = "workspace", value_name = "NAME")]
         workspace: Option<String>,
     },
-    /// Open an existing linked worktree without creating or copying it.
+    #[command(about = "Open an existing linked worktree without creating or copying it")]
     Open {
         #[arg(value_name = "PATH")]
         path: PathBuf,
-        /// Workspace whose root repo owns the worktree (defaults to active).
+        #[arg(help = "Workspace whose root repo owns the worktree (defaults to active)")]
         #[arg(short = 'w', long = "workspace", value_name = "NAME")]
         workspace: Option<String>,
     },
-    /// Remove a worktree workspace by workspace name/id or branch name.
+    #[command(about = "Remove a worktree workspace by workspace name/id or branch name")]
     Remove {
-        /// Workspace name, workspace id, or branch of the worktree to remove.
+        #[arg(help = "Workspace name, workspace id, or branch of the worktree to remove")]
         #[arg(value_name = "WS|BRANCH")]
         target: String,
-        /// Close the workspace but leave the worktree directory on disk.
+        #[arg(help = "Close the workspace but leave the worktree directory on disk")]
         #[arg(long)]
         keep: bool,
     },
-    /// List worktree workspaces, showing their root and parent workspace.
+    #[command(about = "List worktree workspaces, showing their root and parent workspace")]
     List {
-        /// Print the matching workspaces as JSON.
+        #[arg(help = "Print the matching workspaces as JSON")]
         #[arg(long)]
         json: bool,
     },
@@ -705,142 +711,142 @@ pub enum WorktreeCommand {
 
 #[derive(Debug, Subcommand, PartialEq, Eq)]
 pub enum ConfigCommand {
-    /// Write a documented starter configuration when no file exists.
+    #[command(about = "Write a documented starter configuration when no file exists")]
     Init,
-    /// Print the path of the config file.
+    #[command(about = "Print the path of the config file")]
     Path,
-    /// Print the effective configuration as TOML.
+    #[command(about = "Print the effective configuration as TOML")]
     Show,
-    /// Check the config file, exiting non-zero when it has problems.
+    #[command(about = "Check the config file, exiting non-zero when it has problems")]
     Validate,
 }
 
 #[derive(Debug, Subcommand, PartialEq, Eq)]
 pub enum IntegrateCommand {
-    /// List available integrations and whether their config directory exists.
+    #[command(about = "List available integrations and whether their config directory exists")]
     List,
-    /// Claude Code hooks that report agent state to the daemon.
+    #[command(about = "Claude Code hooks that report agent state to the daemon")]
     ClaudeCode {
-        /// Merge the hooks into ~/.claude/settings.json instead of printing them.
+        #[arg(help = "Merge the hooks into ~/.claude/settings.json instead of printing them")]
         #[arg(long)]
         write: bool,
-        /// Remove only Ködade-managed hooks from the settings file.
+        #[arg(help = "Remove only Ködade-managed hooks from the settings file")]
         #[arg(long, conflicts_with = "write")]
         remove: bool,
     },
-    /// Gemini CLI hooks (Claude-compatible) that report agent state.
+    #[command(about = "Gemini CLI hooks (Claude-compatible) that report agent state")]
     GeminiCli {
-        /// Merge the hooks into ~/.gemini/settings.json instead of printing them.
+        #[arg(help = "Merge the hooks into ~/.gemini/settings.json instead of printing them")]
         #[arg(long)]
         write: bool,
-        /// Remove only Ködade-managed hooks from the settings file.
+        #[arg(help = "Remove only Ködade-managed hooks from the settings file")]
         #[arg(long, conflicts_with = "write")]
         remove: bool,
     },
-    /// Codex lifecycle hooks that report agent state without replacing `notify`.
+    #[command(about = "Codex lifecycle hooks that report agent state without replacing `notify`")]
     Codex {
-        /// Merge the entries into ~/.codex/hooks.json instead of printing them.
+        #[arg(help = "Merge the entries into ~/.codex/hooks.json instead of printing them")]
         #[arg(long)]
         write: bool,
-        /// Retained for compatibility; Codex hooks never replace `notify`.
+        #[arg(help = "Retained for compatibility; Codex hooks never replace `notify`")]
         #[arg(long)]
         force: bool,
-        /// Remove only Ködade-managed hooks from ~/.codex/hooks.json.
+        #[arg(help = "Remove only Ködade-managed hooks from ~/.codex/hooks.json")]
         #[arg(long, conflicts_with = "write")]
         remove: bool,
     },
-    /// GitHub Copilot CLI lifecycle hooks.
+    #[command(about = "GitHub Copilot CLI lifecycle hooks")]
     Copilot {
         #[arg(long)]
         write: bool,
         #[arg(long, conflicts_with = "write")]
         remove: bool,
     },
-    /// Cursor lifecycle hooks.
+    #[command(about = "Cursor lifecycle hooks")]
     Cursor {
         #[arg(long)]
         write: bool,
         #[arg(long, conflicts_with = "write")]
         remove: bool,
     },
-    /// Factory Droid lifecycle hooks.
+    #[command(about = "Factory Droid lifecycle hooks")]
     Droid {
         #[arg(long)]
         write: bool,
         #[arg(long, conflicts_with = "write")]
         remove: bool,
     },
-    /// Kimi Code lifecycle hooks.
+    #[command(about = "Kimi Code lifecycle hooks")]
     Kimi {
         #[arg(long)]
         write: bool,
         #[arg(long, conflicts_with = "write")]
         remove: bool,
     },
-    /// Qwen Code lifecycle hooks.
+    #[command(about = "Qwen Code lifecycle hooks")]
     Qwen {
         #[arg(long)]
         write: bool,
         #[arg(long, conflicts_with = "write")]
         remove: bool,
     },
-    /// OpenCode local plugin (official API documented; fixture-tested here).
+    #[command(about = "OpenCode local plugin (official API documented; fixture-tested here)")]
     OpenCode {
         #[arg(long)]
         write: bool,
         #[arg(long, conflicts_with = "write")]
         remove: bool,
     },
-    /// Pi global extension (verified against installed Pi 0.85.1 docs).
+    #[command(about = "Pi global extension (verified against installed Pi 0.85.1 docs)")]
     Pi {
         #[arg(long)]
         write: bool,
         #[arg(long, conflicts_with = "write")]
         remove: bool,
     },
-    /// Oh My Pi global extension.
+    #[command(about = "Oh My Pi global extension")]
     Omp {
         #[arg(long)]
         write: bool,
         #[arg(long, conflicts_with = "write")]
         remove: bool,
     },
-    /// Kilo global lifecycle plugin.
+    #[command(about = "Kilo global lifecycle plugin")]
     Kilo {
         #[arg(long)]
         write: bool,
         #[arg(long, conflicts_with = "write")]
         remove: bool,
     },
-    /// Hermes global lifecycle plugin.
+    #[command(about = "Hermes global lifecycle plugin")]
     Hermes {
         #[arg(long)]
         write: bool,
         #[arg(long, conflicts_with = "write")]
         remove: bool,
     },
-    /// Antigravity CLI lifecycle hooks.
+    #[command(about = "Antigravity CLI lifecycle hooks")]
     Antigravity {
         #[arg(long)]
         write: bool,
         #[arg(long, conflicts_with = "write")]
         remove: bool,
     },
-    /// Devin CLI lifecycle hooks.
+    #[command(about = "Devin CLI lifecycle hooks")]
     Devin {
         #[arg(long)]
         write: bool,
         #[arg(long, conflicts_with = "write")]
         remove: bool,
     },
-    /// Mastra Code lifecycle hooks.
+    #[command(about = "Mastra Code lifecycle hooks")]
     Mastra {
         #[arg(long)]
         write: bool,
         #[arg(long, conflicts_with = "write")]
         remove: bool,
     },
-    /// Grok CLI session hook.
+    #[command(about = "Grok CLI session hook")]
     Grok {
         #[arg(long)]
         write: bool,
@@ -851,30 +857,35 @@ pub enum IntegrateCommand {
 
 #[derive(Debug, Subcommand, PartialEq, Eq)]
 pub enum PluginCommand {
-    /// List installed extensions and whether they are enabled.
+    #[command(about = "List installed extensions and whether they are enabled")]
     List {
         #[arg(long)]
         json: bool,
     },
-    /// Register a local extension directory without copying it.
+    #[command(about = "Register a local extension directory without copying it")]
     Link { path: PathBuf },
-    /// Clone a GitHub OWNER/REPO[/SUBDIR] extension into Ködade's managed directory.
+    #[command(
+        about = "Clone a GitHub OWNER/REPO[/SUBDIR] extension into Ködade's managed directory"
+    )]
     Install { source: String },
-    /// Stop loading an extension while retaining its files and registry entry.
+    #[command(about = "Stop loading an extension while retaining its files and registry entry")]
     Disable { id: String },
-    /// Re-enable a registered extension.
+    #[command(about = "Re-enable a registered extension")]
     Enable { id: String },
-    /// Remove a local link from the registry; its source directory remains untouched.
+    #[command(
+        about = "Remove a local link from the registry; its source directory remains untouched"
+    )]
     Unlink { id: String },
-    /// Remove a managed extension and its registry entry. Linked directories are protected.
+    #[command(
+        about = "Remove a managed extension and its registry entry. Linked directories are protected"
+    )]
     Uninstall { id: String },
-    /// Run an extension action in the current workspace/pane context.
+    #[command(about = "Run an extension action in the current workspace/pane context")]
     Run { id: String, action: String },
-    /// Open a named extension pane in a new Ködade tab.
+    #[command(about = "Open a named extension pane in a new Ködade tab")]
     Pane { id: String, pane: String },
 }
 
-// Pane ids are plain integers on the wire; keep the error message script-friendly.
 pub fn session_name(value: &str) -> Result<String, String> {
     kodade_cli_daemon::validate_session_name(value).map_err(|error| error.to_string())?;
     Ok(value.to_owned())
@@ -887,7 +898,6 @@ fn pane_id(value: &str) -> Result<PaneId, String> {
         .map_err(|_| format!("invalid pane id '{value}'"))
 }
 
-// Reuses the shared state parser so the CLI and the daemon agree on names.
 fn agent_state(value: &str) -> Result<AgentStateKind, String> {
     crate::commands::parse_state(value).map_err(|error| error.to_string())
 }
@@ -1003,7 +1013,6 @@ mod tests {
 
     #[test]
     fn report_accepts_the_trailing_session_flag_used_by_hooks() {
-        // The Claude Code hooks emit `agent report $PANE idle -s "$SESSION"`.
         let cli = parse(&["kodade-cli", "agent", "report", "7", "idle", "-s", "work"]);
         assert_eq!(cli.session, "work");
         assert_eq!(
@@ -1090,8 +1099,6 @@ mod tests {
 
     #[test]
     fn text_and_name_accept_leading_hyphens() {
-        // Agent CLIs are driven with values like `-y` or `--continue`, and the
-        // hand-rolled parser accepted them; `--no-newline` still wins on either side.
         assert_eq!(
             parse(&["kodade-cli", "send", "1", "-y"]).command,
             Some(Command::Send {
@@ -1125,7 +1132,6 @@ mod tests {
                 }
             })
         );
-        // `--` still forces the next value through verbatim.
         assert_eq!(
             parse(&["kodade-cli", "send", "1", "--", "--no-newline"]).command,
             Some(Command::Send {
@@ -1180,7 +1186,6 @@ mod tests {
                 command: SessionCommand::Path
             })
         );
-        // The global flag also parses after the subcommand.
         assert_eq!(
             parse(&["kodade-cli", "session", "path", "--remote", "host"]).remote,
             Some("host".into())
@@ -1397,7 +1402,6 @@ mod tests {
                 }
             })
         );
-        // `--match` is a substring, so a regex-looking value is still literal.
         assert!(Cli::try_parse_from(["kodade-cli", "pane", "swap", "3", "sideways"]).is_err());
     }
 

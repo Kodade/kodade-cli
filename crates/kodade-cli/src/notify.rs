@@ -1,29 +1,15 @@
-//! Client-side agent notifications (#10).
-//!
-//! `Notifier` turns each `ServerMessage::Notification` from the daemon into a
-//! list of `Effect`s (toast, bell, system OSC, sound) and keeps an unread stack
-//! that `prefix N` walks back through. Effect computation is pure so it can be
-//! unit-tested; `app.rs` performs the side effects (drawing, writing escapes,
-//! spawning the sound command).
-
 use kodade_cli_proto::{AgentStateKind, LayoutSnapshot, Notification, PaneId};
 
 use crate::config::{self, NotifyToast};
 
-/// One thing to do in response to a notification. `app.rs` interprets these.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Effect {
-    /// Show this text in the status bar for a few seconds.
     Toast(String),
-    /// Ring the terminal bell (`\x07`).
     Bell,
-    /// Ask the host terminal to raise a desktop notification (OSC 777 + OSC 9).
     Osc777 { title: String, body: String },
-    /// Run this command via `sh -c`, detached.
     Sound(String),
 }
 
-/// Holds the notification config and the unread stack (most recent last).
 pub struct Notifier {
     enabled: bool,
     on: Vec<AgentStateKind>,
@@ -31,7 +17,6 @@ pub struct Notifier {
     bell: bool,
     sound: String,
     only_when_unfocused: bool,
-    /// Chord label shown in the toast, e.g. `N` (see #14 collision note).
     jump_hint: String,
     unread: Vec<Notification>,
 }
@@ -50,9 +35,6 @@ impl Notifier {
         }
     }
 
-    /// Computes the effects for one notification and records it as unread.
-    /// Returns an empty list (and records nothing) when the notification is
-    /// filtered out by config or the pane is already on screen and focused.
     pub fn handle(&mut self, notification: &Notification, layout: &LayoutSnapshot) -> Vec<Effect> {
         if !self.enabled || !self.on.contains(&notification.state) {
             return Vec::new();
@@ -60,7 +42,6 @@ impl Notifier {
         if self.only_when_unfocused && pane_is_on_screen(layout, notification) {
             return Vec::new();
         }
-        // Keep a single entry per pane, freshest on top of the stack.
         self.unread.retain(|item| item.pane != notification.pane);
         self.unread.push(notification.clone());
 
@@ -83,9 +64,6 @@ impl Notifier {
         effects
     }
 
-    /// Retain an alert that arrived while its endpoint was not selected. It
-    /// deliberately skips terminal effects and the focused-pane filter: the
-    /// user could not see that endpoint when the alert occurred.
     pub fn record_unseen(&mut self, notification: &Notification) {
         if !self.enabled || !self.on.contains(&notification.state) {
             return;
@@ -94,30 +72,22 @@ impl Notifier {
         self.unread.push(notification.clone());
     }
 
-    /// Pops the most recent unread notification for `prefix N`, marking it read.
     pub fn pop_unread(&mut self) -> Option<Notification> {
         self.unread.pop()
     }
 
-    /// Notifications the attention center can present, oldest to newest.
     pub fn unread(&self) -> &[Notification] {
         &self.unread
     }
 
-    /// Mark every currently presented item as seen without changing daemon
-    /// state; a future state transition will create a fresh notification.
     pub fn acknowledge_all(&mut self) {
         self.unread.clear();
     }
 
-    /// Mark one attention item read after its pane is focused.
     pub fn acknowledge(&mut self, pane: PaneId) {
         self.unread.retain(|notification| notification.pane != pane);
     }
 
-    /// Keep alerts only while their pane still has the state that caused them.
-    /// `LayoutSnapshot::panes` only holds the active tab, so background panes
-    /// are reconciled through the daemon-owned sidebar agent metadata.
     pub fn reconcile(&mut self, layout: &LayoutSnapshot) {
         self.unread.retain(|notification| {
             live_state(layout, notification.pane) == Some(notification.state)
@@ -142,8 +112,6 @@ fn live_state(layout: &LayoutSnapshot, pane: PaneId) -> Option<AgentStateKind> {
         })
 }
 
-/// True when the notification's pane is the focused pane of the active tab and
-/// workspace in this snapshot — i.e. the user is already looking at it.
 fn pane_is_on_screen(layout: &LayoutSnapshot, notification: &Notification) -> bool {
     layout.active_workspace == notification.workspace
         && layout.active_tab == notification.tab
@@ -153,7 +121,6 @@ fn pane_is_on_screen(layout: &LayoutSnapshot, notification: &Notification) -> bo
             .any(|pane| pane.id == notification.pane && pane.focused)
 }
 
-/// `● codex blocked in kodade-cli/agents · prefix N to jump`.
 fn toast_text(notification: &Notification, layout: &LayoutSnapshot, jump_hint: &str) -> String {
     let (workspace, tab) = names(layout, notification);
     format!(
@@ -166,8 +133,6 @@ fn toast_text(notification: &Notification, layout: &LayoutSnapshot, jump_hint: &
     )
 }
 
-/// Resolves the workspace and tab display names from the snapshot, falling back
-/// to numeric ids when the notification outran a layout that no longer has them.
 fn names(layout: &LayoutSnapshot, notification: &Notification) -> (String, String) {
     let workspace = layout
         .workspaces
@@ -285,7 +250,6 @@ mod tests {
     #[test]
     fn status_toast_and_bell_when_unfocused() {
         let mut notifier = notifier();
-        // Focused pane is a different one, so the target pane is off screen.
         let effects = notifier.handle(&notification(AgentStateKind::Blocked), &layout(PaneId(9)));
         assert_eq!(
             effects,

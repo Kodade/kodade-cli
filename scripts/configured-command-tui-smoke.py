@@ -1,5 +1,4 @@
 #!/usr/bin/env python3
-"""Exercise configured command key, palette, and pane actions through a TTY."""
 import fcntl, json, os, pty, signal, struct, subprocess, sys, tempfile, termios, threading, time
 from pathlib import Path
 
@@ -57,21 +56,15 @@ contexts = ["workspace"]
         threading.Thread(target=drain, daemon=True).start()
         wait("attach", lambda: b"?2004h" in transcript)
         panes = json.loads(cli("pane", "ls", "--json")); focused = next(item["id"] for item in panes if item["focused"])
-        # Bound command executes from the live TUI prefix path.
         os.write(master, b"\x02\x1b[17~"); wait("key command", key_out.exists)
-        # The command center discovers and activates the configured command.
         os.write(master, b"\x02 "); time.sleep(.2); os.write(master, b"zzpalette\r")
         wait("palette command", palette_out.exists)
-        # A configured pane action gets a daemon-owned context file. It stays
-        # alive until explicitly killed, then its private file is removed.
         os.write(master, b"\x02\x1b[19~"); wait("pane command", pane_out.exists); wait("pane id", pane_id.exists)
         for path in (key_out, palette_out, pane_out):
             context = json.loads(path.read_text())
             assert context["endpoint"] == "local" and context["workspace"] and context["tab"] and context["pane"] and context["cwd"], context
         private = Path(pane_path.read_text())
         assert private.exists(), private
-        # Killing the pane ends the slow command and removes its daemon-owned
-        # private context file.
         cli("pane", "kill", pane_id.read_text())
         wait("pane cleanup", lambda: not private.exists())
         os.write(master, b"\x02d"); assert tui.wait(timeout=5) == 0

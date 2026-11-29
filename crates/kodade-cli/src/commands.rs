@@ -15,14 +15,10 @@ use tokio::{
     net::UnixStream,
 };
 
-/// Poll interval for `agent wait` / `pane wait-output`.
 const POLL: Duration = Duration::from_millis(250);
 
-/// How long `session ls` waits for a socket to answer before calling it dead.
 const PROBE_TIMEOUT: Duration = Duration::from_millis(250);
 
-/// Ceiling on one request (connect plus the first reply line) so a half-open
-/// daemon cannot hang a scripting verb forever.
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(10);
 
 pub fn parse_state(value: &str) -> Result<AgentStateKind> {
@@ -36,9 +32,6 @@ pub fn parse_state(value: &str) -> Result<AgentStateKind> {
     }
 }
 
-/// Send one message to the daemon at `socket` and return its reply. The socket
-/// is resolved by the caller (`remote::resolve_socket`) so `--remote` transparently
-/// redirects every scripting command through the forwarded local socket (#23).
 pub async fn request(socket: &Path, message: ClientMessage) -> Result<ServerMessage> {
     let exchange = async {
         let stream = UnixStream::connect(socket)
@@ -77,7 +70,6 @@ pub fn layout(reply: ServerMessage) -> Result<LayoutSnapshot> {
     }
 }
 
-/// Extract the `Pane` reply of a `Query(QueryKind::Pane(_))`.
 pub fn pane_snapshot(reply: ServerMessage) -> Result<PaneSnapshot> {
     match reply {
         ServerMessage::Pane(pane) => Ok(pane),
@@ -86,7 +78,6 @@ pub fn pane_snapshot(reply: ServerMessage) -> Result<PaneSnapshot> {
     }
 }
 
-/// Extract the `Session` reply of a `Query(QueryKind::Session)` (`layout export`).
 pub fn session_file(reply: ServerMessage) -> Result<SessionFile> {
     match reply {
         ServerMessage::Session(file) => Ok(file),
@@ -95,7 +86,6 @@ pub fn session_file(reply: ServerMessage) -> Result<SessionFile> {
     }
 }
 
-/// Panes of the active tab, ordered by id — the `pane ls` set.
 pub fn format_panes(layout: &LayoutSnapshot) -> String {
     let mut panes: Vec<&PaneSnapshot> = layout.panes.iter().collect();
     panes.sort_by_key(|pane| pane.id.0);
@@ -115,7 +105,6 @@ pub fn format_panes(layout: &LayoutSnapshot) -> String {
         .join("\n")
 }
 
-/// Tabs of the active workspace (`tab ls`).
 pub fn format_tabs(tabs: &[TabInfo]) -> String {
     tabs.iter()
         .map(|tab| {
@@ -131,7 +120,6 @@ pub fn format_tabs(tabs: &[TabInfo]) -> String {
         .join("\n")
 }
 
-/// Workspaces and their tab counts (`workspace ls`).
 pub fn format_workspaces(workspaces: &[WorkspaceInfo]) -> String {
     workspaces
         .iter()
@@ -149,9 +137,6 @@ pub fn format_workspaces(workspaces: &[WorkspaceInfo]) -> String {
         .join("\n")
 }
 
-/// Poll one pane until `check` accepts its snapshot. Returns false on timeout
-/// (the caller exits 2); `None` waits forever. Polls `Query(Pane)` rather than
-/// the layout so a pane in a background tab or workspace is still visible.
 pub async fn poll_pane(
     socket: &Path,
     pane: PaneId,
@@ -172,9 +157,6 @@ pub async fn poll_pane(
     }
 }
 
-/// Fetch the pane text exactly as `pane read` does, including scrollback when
-/// requested. Keeping this at the socket seam makes waits work for background
-/// tabs and workspaces too.
 pub async fn read_pane(
     socket: &Path,
     pane: PaneId,
@@ -196,7 +178,6 @@ pub async fn read_pane(
     }
 }
 
-/// Compile the caller's requested output matcher once before polling.
 pub fn output_matcher(text: &str, regex: bool) -> Result<OutputMatcher> {
     if regex {
         Ok(OutputMatcher::Regex(
@@ -221,9 +202,6 @@ impl OutputMatcher {
     }
 }
 
-/// Resolve a script target that names a numeric pane id or a unique
-/// recognized-agent label / pane title. The caller validates whether
-/// the resulting pane is an agent before it sends input.
 pub async fn resolve_agent_target(socket: &Path, target: &str) -> Result<PaneSnapshot> {
     let layout = layout(request(socket, layout_query()).await?)?;
     if let Ok(id) = target.parse::<u64>() {
@@ -232,10 +210,6 @@ pub async fn resolve_agent_target(socket: &Path, target: &str) -> Result<PaneSna
         );
     }
 
-    // Layout snapshots carry all recognized agents in sidebar metadata, while
-    // full pane titles travel on individual Pane queries. Querying this small
-    // candidate set keeps title resolution global without broadening the wire
-    // protocol or relying on the focused tab.
     let candidate_ids = layout
         .workspaces
         .iter()
@@ -259,21 +233,17 @@ pub async fn resolve_agent_target(socket: &Path, target: &str) -> Result<PaneSna
     }
 }
 
-/// A session socket found in the runtime directory, with the result of probing it.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
 pub struct SessionEntry {
     pub name: String,
     pub path: String,
-    /// False when the socket file is stale (nothing answers on it).
     pub alive: bool,
-    /// True when the daemon rebuilt this session and no client has attached yet.
     pub restored: bool,
     pub workspaces: usize,
     pub tabs: usize,
     pub panes: usize,
 }
 
-/// Enumerate `*.sock` in the runtime directory and probe each one.
 pub async fn session_entries() -> Result<Vec<SessionEntry>> {
     let dir = kodade_cli_daemon::socket_dir();
     let read = session_socket_paths(&dir)?;
@@ -313,7 +283,6 @@ fn session_socket_paths(dir: &Path) -> Result<Vec<PathBuf>> {
     Ok(read)
 }
 
-/// Connect to a socket and ask for its layout, giving up after [`PROBE_TIMEOUT`].
 async fn probe_session(path: &Path) -> Option<LayoutSnapshot> {
     let probe = async {
         let stream = UnixStream::connect(path).await.ok()?;
@@ -334,7 +303,6 @@ async fn probe_session(path: &Path) -> Option<LayoutSnapshot> {
         .flatten()
 }
 
-/// `session ls` text: one line per socket with its size and status.
 pub fn format_sessions(entries: &[SessionEntry]) -> String {
     entries
         .iter()
@@ -355,7 +323,6 @@ pub fn format_sessions(entries: &[SessionEntry]) -> String {
         .join("\n")
 }
 
-/// One line per event for `kodade-cli events` without `--json`.
 pub fn format_event(event: &Event) -> String {
     match event {
         Event::AgentStateChanged { pane, from, to } => format!(
@@ -390,7 +357,6 @@ pub fn format_event(event: &Event) -> String {
     }
 }
 
-/// Subscribe to a session and print every event until the daemon goes away.
 pub async fn stream_events(socket: &Path, json: bool) -> Result<()> {
     let stream = UnixStream::connect(socket)
         .await
@@ -411,7 +377,6 @@ pub async fn stream_events(socket: &Path, json: bool) -> Result<()> {
             }
             ServerMessage::Shutdown => return Ok(()),
             ServerMessage::Error { message } => bail!("{message}"),
-            // The subscribe reply snapshot and later layouts are not events.
             _ => continue,
         }
     }
@@ -446,7 +411,6 @@ pub fn format_ls(layout: &LayoutSnapshot) -> String {
     lines.join("\n")
 }
 
-/// Panes with a recognized agent, ordered by pane id — the `agent ls` set.
 pub fn agent_panes(layout: &LayoutSnapshot) -> Vec<&PaneSnapshot> {
     let mut panes: Vec<_> = layout
         .panes
@@ -473,11 +437,8 @@ pub fn format_agents(layout: &LayoutSnapshot) -> String {
         .join("\n")
 }
 
-/// Detection lines examined for a manifest rule (mirrors the daemon's window).
 const EXPLAIN_LINES: usize = 8;
 
-/// `agent explain` output: the chosen state and reason (the reason already names
-/// the matched needle) followed by the bottom-8-line window it matched against.
 pub fn format_explain(pane: &kodade_cli_proto::PaneSnapshot) -> String {
     let window = bottom_lines(&pane.screen.contents, EXPLAIN_LINES);
     format!(
@@ -498,7 +459,6 @@ fn bottom_lines(contents: &str, lines: usize) -> String {
     all[start..].join("\n")
 }
 
-/// Resolve a `-w` value (workspace name or numeric id) to a workspace id.
 pub fn resolve_workspace(layout: &LayoutSnapshot, needle: &str) -> Result<WorkspaceId> {
     if let Ok(id) = needle.parse::<u64>() {
         if layout
@@ -517,8 +477,6 @@ pub fn resolve_workspace(layout: &LayoutSnapshot, needle: &str) -> Result<Worksp
         .ok_or_else(|| anyhow!("workspace '{needle}' not found"))
 }
 
-/// Resolve a `-t` value (tab name or numeric id) within a workspace (or the
-/// active one when `workspace` is `None`).
 pub fn resolve_tab(
     layout: &LayoutSnapshot,
     workspace: Option<WorkspaceId>,
@@ -543,9 +501,6 @@ pub fn resolve_tab(
         .ok_or_else(|| anyhow!("tab '{needle}' not found"))
 }
 
-/// Resolve a tab name or id anywhere in the session. Tab ids are global and a
-/// pane can move between workspaces, so `pane move --tab` cannot be scoped to
-/// the active workspace the way `-t` on `run` is.
 pub fn resolve_tab_anywhere(layout: &LayoutSnapshot, needle: &str) -> Result<TabId> {
     if let Ok(id) = needle.parse::<u64>() {
         if layout
@@ -571,8 +526,6 @@ pub fn resolve_tab_anywhere(layout: &LayoutSnapshot, needle: &str) -> Result<Tab
     Ok(first.id)
 }
 
-/// Workspaces that carry a git branch — the `worktree list` set. Includes any
-/// workspace rooted in a repo, not just linked worktrees (#22).
 pub fn worktree_workspaces(layout: &LayoutSnapshot) -> Vec<&kodade_cli_proto::WorkspaceInfo> {
     layout
         .workspaces
@@ -581,8 +534,6 @@ pub fn worktree_workspaces(layout: &LayoutSnapshot) -> Vec<&kodade_cli_proto::Wo
         .collect()
 }
 
-/// Resolve a `worktree remove` target — a workspace id, workspace name, or the
-/// branch of a worktree workspace — to a workspace id.
 pub fn resolve_worktree(layout: &LayoutSnapshot, needle: &str) -> Result<WorkspaceId> {
     if let Ok(id) = resolve_workspace(layout, needle) {
         return Ok(id);
@@ -595,8 +546,6 @@ pub fn resolve_worktree(layout: &LayoutSnapshot, needle: &str) -> Result<Workspa
         .ok_or_else(|| anyhow!("no worktree workspace for '{needle}'"))
 }
 
-/// Human-readable `worktree list`: one line per branch workspace with its id,
-/// name, branch, root, and parent workspace name when nested (#22).
 pub fn format_worktrees(layout: &LayoutSnapshot) -> String {
     worktree_workspaces(layout)
         .into_iter()
@@ -622,8 +571,6 @@ pub fn format_worktrees(layout: &LayoutSnapshot) -> String {
         .join("\n")
 }
 
-/// The focused pane in a snapshot — used to report the pane a `NewPane` reply
-/// just created (the daemon focuses new panes).
 pub fn focused_pane(layout: &LayoutSnapshot) -> Result<PaneId> {
     layout
         .panes
@@ -743,12 +690,10 @@ mod tests {
             parent: Some(WorkspaceId(1)),
             tabs: vec![],
         });
-        // Both branch workspaces are listed; the child shows its parent.
         assert_eq!(worktree_workspaces(&layout).len(), 2);
         let text = format_worktrees(&layout);
         assert!(text.contains("⎇ feat-a"));
         assert!(text.contains("parent repo"));
-        // Remove resolves by branch, workspace id, or name.
         assert_eq!(resolve_worktree(&layout, "feat-a").unwrap(), WorkspaceId(2));
         assert_eq!(resolve_worktree(&layout, "2").unwrap(), WorkspaceId(2));
         assert!(resolve_worktree(&layout, "nope").is_err());
@@ -781,7 +726,7 @@ mod tests {
         let text = format_explain(&layout.panes[0]);
         assert!(text.contains("manifest rule 'Allow?' matched"));
         assert!(text.contains("matched window (bottom 8 lines):"));
-        assert!(text.contains("line 3")); // first of the last 8 lines
+        assert!(text.contains("line 3"));
         assert!(!text.contains("line 2"));
     }
 
@@ -876,7 +821,6 @@ mod tests {
     #[test]
     fn tab_names_and_ids_resolve_across_workspaces() {
         let mut layout = fixture();
-        // A second workspace with its own tab, as `pane move --tab` would see.
         layout.workspaces.push(WorkspaceInfo {
             id: WorkspaceId(9),
             name: "other".into(),
@@ -901,7 +845,6 @@ mod tests {
             resolve_tab_anywhere(&layout, "11").expect("id in another workspace"),
             TabId(11)
         );
-        // The active-workspace resolver used by `-t` cannot see it.
         assert!(resolve_tab(&layout, None, "notes").is_err());
         assert!(resolve_tab_anywhere(&layout, "nope").is_err());
     }

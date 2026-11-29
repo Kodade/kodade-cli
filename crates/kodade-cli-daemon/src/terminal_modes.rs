@@ -1,5 +1,3 @@
-//! Small, bounded terminal negotiation state owned by each pane parser.
-
 use kodade_cli_proto::KeyboardModes;
 use serde::{Deserialize, Serialize};
 
@@ -8,9 +6,6 @@ const MAX_STACK_DEPTH: usize = 16;
 pub(crate) const MAX_PENDING_BYTES: usize = 4096;
 const MAX_REPLY_BYTES: usize = 16 * 1024;
 
-/// The small part of terminal parsing that cannot be recreated from a screen
-/// replay.  The pending bytes begin at ESC and are replayed into vt100 when a
-/// replacement daemon takes ownership.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub(crate) struct HandoffState {
     #[serde(default)]
@@ -78,10 +73,6 @@ impl Modes {
             alternate_keyboard: self.alternate_keyboard,
             main_keyboard_stack: self.main_keyboard_stack.clone(),
             alternate_keyboard_stack: self.alternate_keyboard_stack.clone(),
-            // Reader batches drain replies before their pause acknowledgement.
-            // Retain any synthetic/direct-parser reply in the source until
-            // commit succeeds; the source then exits and the importer writes
-            // this copied queue once before it begins reading.
             replies: self.replies.clone(),
             pending: self.pending.bytes.clone(),
             reset_escaped: self.reset_escaped,
@@ -102,9 +93,6 @@ impl Modes {
             reset_escaped: state.reset_escaped,
             ..Self::default()
         };
-        // vte's parser is intentionally not serializable. Replaying only the
-        // incomplete suffix reconstitutes its DCS capability state without
-        // issuing a completed query twice.
         for byte in state.pending {
             modes
                 .capability_parser
@@ -139,8 +127,6 @@ impl Modes {
                 self.extend_reply(b"\x1bP0+r\x1b\\");
                 continue;
             };
-            // Boolean capabilities have no value. Styled/colored underlines
-            // (Su) are not represented by the pane renderer and stay unknown.
             let value: Option<&[u8]> = match name.as_slice() {
                 b"Tc" => None,
                 b"RGB" => Some(b"8"),
@@ -185,9 +171,6 @@ impl Modes {
         let (rows, cols) = size;
         let p = |n: usize| params.get(n).and_then(|x| x.first()).copied().unwrap_or(0);
         match (i1, c) {
-            // Kitty keyboard protocol. The protocol requires independent main
-            // and alternate-screen stacks; cap each stack to keep hostile PTY
-            // output from accumulating state indefinitely.
             (Some(b'>'), 'u') => self.push_keyboard(alternate_screen, kitty_flags(p(0))),
             (Some(b'='), 'u') => {
                 let flags = kitty_flags(p(0));
@@ -203,7 +186,6 @@ impl Modes {
             (Some(b'?'), 'u') => self.extend_reply(
                 format!("\x1b[?{}u", self.keyboard(alternate_screen).kitty_flags).as_bytes(),
             ),
-            // xterm modifyOtherKeys levels are 0, 1, and 2.
             (Some(b'>'), 'm') if p(0) == 4 => {
                 self.keyboard_mut(alternate_screen).modify_other_keys = p(1).min(2) as u8
             }
@@ -217,10 +199,7 @@ impl Modes {
                 )
                 .as_bytes(),
             ),
-            // Device/status replies only identify capabilities this parser
-            // implements; applications use this probe before enhanced input.
             (None, 'c') => self.extend_reply(b"\x1b[?6c"),
-            // DSR: terminal OK and current cursor position.
             (None, 'n') if p(0) == 5 => self.extend_reply(b"\x1b[0n"),
             (None, 'n') if p(0) == 6 => {
                 self.extend_reply(format!("\x1b[{};{}R", cursor.0 + 1, cursor.1 + 1).as_bytes())
@@ -228,8 +207,6 @@ impl Modes {
             (Some(b'?'), 'n') if p(0) == 6 => {
                 self.extend_reply(format!("\x1b[?{};{}R", cursor.0 + 1, cursor.1 + 1).as_bytes())
             }
-            // xterm text-area character size query. Pixel size is deliberately
-            // unanswered because this terminal does not render pixel geometry.
             (None, 't') if p(0) == 18 => {
                 self.extend_reply(format!("\x1b[8;{rows};{cols}t").as_bytes())
             }
@@ -345,8 +322,6 @@ impl PendingSequence {
                 } else if byte == 0x1b {
                     self.push(byte, StringEscape);
                 } else {
-                    // An ESC not followed by ST aborts the string and starts
-                    // an ordinary escape sequence in xterm/vte.
                     self.start(byte, Escape);
                 }
             }

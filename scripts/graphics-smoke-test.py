@@ -1,5 +1,4 @@
 #!/usr/bin/env python3
-"""Real daemon/PTY graphics, image paste, and host-protocol lifecycle smoke."""
 import base64
 import fcntl
 import json
@@ -72,8 +71,6 @@ with tempfile.TemporaryDirectory(prefix="kg-") as temp:
         os.write(master, b"\x1b")
         until(lambda: transcript.count(b"\x1b_Ga=p,") > placed)
         assert transcript.count(b"a=t,t=d,") == uploads, "modal close re-uploaded unchanged image"
-        # Resizing and reattaching must retain the daemon's asset, with owned
-        # host ids and no image appearing outside its pane's cell rectangle.
         placed = transcript.count(b"\x1b_Ga=p,")
         fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack("HHHH", 25, 100, 0, 0))
         os.kill(process.pid, __import__("signal").SIGWINCH)

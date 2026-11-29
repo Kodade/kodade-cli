@@ -1,5 +1,4 @@
 #!/usr/bin/env python3
-"""Exercise terminal restoration after detach and an actual socket write failure."""
 
 import fcntl
 import json
@@ -70,7 +69,6 @@ with tempfile.TemporaryDirectory(prefix="kt-") as directory:
         while b"\x1b[?2004h" not in transcript:
             assert process.poll() is None and time.monotonic() < deadline, bytes(transcript)
             drain()
-        # Let the first layout arrive, then dismiss its first-run guidance.
         ready = time.monotonic() + 0.5
         while time.monotonic() < ready:
             drain()
@@ -86,8 +84,6 @@ with tempfile.TemporaryDirectory(prefix="kt-") as directory:
         subprocess.run([str(BINARY), "-s", "tui-smoke", "kill-session"], env=env,
                        capture_output=True, timeout=12)
 
-    # The fake speaks a valid handshake, then drops the transport. Typing into
-    # the broken connection exercises the error return through the real TUI.
     endpoint = root / "failed.sock"
     with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as listener:
         listener.bind(str(endpoint))
@@ -113,9 +109,6 @@ with tempfile.TemporaryDirectory(prefix="kt-") as directory:
 
         assert attached(env, ["--socket", str(endpoint)], disconnected) != 0
 
-    # A recoverable daemon Error must stay on the same connection. This catches
-    # clients that treat a rejected action as an endpoint failure and silently
-    # discard later interactive input.
     endpoint = root / "rejected.sock"
     with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as listener:
         listener.bind(str(endpoint))
@@ -148,8 +141,6 @@ with tempfile.TemporaryDirectory(prefix="kt-") as directory:
                 while b"\x1b[?2004h" not in transcript:
                     assert process.poll() is None and time.monotonic() < deadline, bytes(transcript)
                     drain()
-                # Default prefix+x is ClosePane. Reject it, then prove the
-                # subsequent literal key reaches this exact socket.
                 os.write(master, b"\x02x")
                 assert json.loads(reader.readline()) == "ClosePane"
                 connection.sendall(b'{"Error":{"message":"close rejected"}}\n')

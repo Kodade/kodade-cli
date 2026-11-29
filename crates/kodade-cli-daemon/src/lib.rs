@@ -1,7 +1,3 @@
-//! Persistent PTY host and session model for Ködade CLI.
-
-#![cfg_attr(not(test), warn(clippy::undocumented_unsafe_blocks))]
-
 mod agent;
 mod git;
 mod graphics;
@@ -59,51 +55,23 @@ use tokio::{
 
 struct Session {
     images: image_paste::Inbox,
-    /// Session name; behind a lock because `session rename` moves it (#16).
     name: Mutex<String>,
     state: Mutex<SessionState>,
     panes: Mutex<HashMap<PaneId, Arc<Pane>>>,
     updates: broadcast::Sender<()>,
     shutdown: broadcast::Sender<()>,
     size: Mutex<(u16, u16)>,
-    /// Reloadable detection rules. Replacing this lock happens only after a
-    /// complete replacement set has parsed successfully.
     manifests: Mutex<Vec<manifest::Manifest>>,
-    /// Bumped by every layout-changing mutation (via `notify`), never by PTY
-    /// output. The persist task watches this so scrollback churn is not saved.
-    /// Kept on `Session` (not `SessionState`) so `notify` can bump it without
-    /// re-locking state — several handlers call `notify` while holding the lock.
     layout_generation: AtomicU64,
-    /// Bumped by PTY output. Only the opt-in history loop observes this.
     output_generation: Arc<AtomicU64>,
     pane_history: bool,
-    /// True from a cold restore until the first client `Hello`; surfaced as
-    /// `LayoutSnapshot.restored` so `ls` can print `(restored)`.
     restored: AtomicBool,
-    /// Ring of recent agent notifications (#10), newest last, capped at 64.
-    /// Each attached client drains it by `seq` after its next snapshot.
     notifications: Mutex<Vec<Notification>>,
-    /// Monotonic high-water mark for `Notification.seq`; also the id a freshly
-    /// attached client uses so it never replays the backlog.
     notify_seq: AtomicU64,
-    /// Session events for subscribed connections (#16). Nothing is buffered:
-    /// a client that is not subscribed when an event fires never sees it.
     events: broadcast::Sender<Event>,
-    /// Number of connections currently subscribed. While it is non-zero the
-    /// daemon snapshots on a timer so agent-state transitions are detected even
-    /// with no client attached (detection only runs inside `snapshot`).
     subscribers: AtomicUsize,
-    /// Path of the bound socket file. `session rename` renames the file in
-    /// place, so teardown reads it from here rather than from the start value.
     socket: Mutex<PathBuf>,
-    /// Per-daemon socket link injected into every pane. Unlike the public
-    /// session socket it survives a session rename, so already-running agent
-    /// hooks keep reaching this daemon.
     hook_socket: Mutex<PathBuf>,
-    /// Serializes the short compatibility staging used by [`ClientView`].  The
-    /// stored session selection remains the scripting/persistence default; an
-    /// attached client temporarily installs only its own selection while one
-    /// legacy mutation is dispatched.
     view_dispatch: Mutex<()>,
     upgraded: AtomicBool,
     closing: AtomicBool,
@@ -112,8 +80,6 @@ struct Session {
     handoff_active: AtomicBool,
 }
 
-/// Source-side staging guard. Dropping it on any validation, transfer, or
-/// importer failure resumes every reader before the source continues serving.
 struct CapturedHandoff {
     manifest: handoff::HandoffManifest,
     fds: Vec<RawFd>,
@@ -141,12 +107,8 @@ impl Drop for HandoffActive<'_> {
     }
 }
 
-/// Own target cleanup before the capture guard is allowed to resume the source.
 struct Replacement {
     directory: PathBuf,
-    /// A short `/tmp` symlink to `directory` when macOS's sockaddr path limit
-    /// would reject the private staging sockets. The staging files still live
-    /// in `directory`, so their final renames stay on the public socket FS.
     staging_alias: Option<PathBuf>,
     handoff: PathBuf,
     staged: PathBuf,
@@ -169,17 +131,12 @@ fn handoff_nonce() -> Result<String> {
     Ok(bytes.iter().map(|byte| format!("{byte:02x}")).collect())
 }
 
-// macOS has a 104-byte `sockaddr_un::sun_path`; Linux allows 108. Keep the
-// stricter limit so a session valid on both platforms can be upgraded on both.
 const MAX_UNIX_SOCKET_PATH_BYTES: usize = 103;
 
 fn socket_path_fits(path: &Path) -> bool {
     path.as_os_str().as_bytes().len() <= MAX_UNIX_SOCKET_PATH_BYTES
 }
 
-/// Point a short, unpredictable name in sticky `/tmp` at the owned staging
-/// directory. Socket creation through this symlink still creates entries in
-/// the runtime directory, preserving same-filesystem atomic renames.
 fn staging_alias(directory: &Path) -> Result<PathBuf> {
     use std::os::unix::fs::symlink;
 
@@ -282,14 +239,9 @@ impl Drop for Replacement {
         if restored {
             let _ = fs::remove_dir_all(&self.directory);
         }
-        // `captured` drops after this method: the target is gone and aliases
-        // are restored before any source reader is resumed.
     }
 }
 
-/// Selection and viewport state owned by one socket connection.  It is never
-/// persisted and is dropped with the connection, so detached clients cannot
-/// change a later client's view.
 #[derive(Clone, Debug)]
 struct ClientView {
     workspace: WorkspaceId,
@@ -299,7 +251,6 @@ struct ClientView {
     cols: u16,
     rows: u16,
     compact: bool,
-    /// Set only after an interactive renderer explicitly reports its palette.
     terminal_colors: Option<kodade_cli_proto::TerminalColors>,
     terminal_colors_reported: bool,
 }
@@ -341,15 +292,9 @@ struct Workspace {
     name: String,
     tabs: Vec<Tab>,
     active_tab: TabId,
-    /// Directory new panes in this workspace fall back to (PRD §5.1).
     root: Option<PathBuf>,
-    /// Sidebar swatch color as `#rrggbb`, when the user set one (#19).
     color: Option<String>,
-    /// Explicit environment supplied for this workspace. New panes receive a
-    /// copy at spawn time; changing it never reaches already-running panes.
     env: HashMap<String, String>,
-    /// Git metadata is refreshed together every two seconds, keeping snapshot
-    /// rendering free of filesystem reads.
     branch: Option<String>,
     main_worktree_root: Option<PathBuf>,
     parent: Option<WorkspaceId>,
@@ -369,7 +314,6 @@ struct StoredSelection {
     tabs: Vec<(WorkspaceId, TabId)>,
     focused: Vec<(TabId, PaneId)>,
 }
-/// vt100 0.16 reports the OSC window title through callbacks instead of `Screen::title`.
 #[derive(Default)]
 struct PtyCallbacks {
     title: String,
@@ -456,28 +400,17 @@ struct Pane {
     reader: Arc<ReaderControl>,
     hook: Mutex<Option<ReportedHook>>,
     spawn_process: String,
-    /// The command this pane was spawned with and the directory it started in,
-    /// kept so persistence can record them without inspecting the live process.
     spawn_command: Option<Vec<String>>,
     spawn_cwd: Option<PathBuf>,
     native_session: Mutex<Option<NativeSession>>,
-    /// Kept so dropping the pane ends its process; otherwise the PTY reader
-    /// thread never sees EOF (the daemon and the test runtime would wait forever).
     child: Mutex<Option<Box<dyn portable_pty::Child + Send>>>,
-    /// Adopted children cannot be waited by this daemon; signal only when the
-    /// PID still has the start identity captured during handoff.
     adopted_child: Option<(i32, String)>,
     adopted_child_owned: AtomicBool,
     process: Mutex<ProcessEvidence>,
-    // Tracks the current detected state and its start as one atomic transition,
-    // so concurrent snapshots cannot publish the same change twice.
     state: Mutex<PaneState>,
-    /// Generation of the recognized foreground agent. This changes if the
-    /// process/title evidence identifies a different agent (including none).
     agent_generation: AtomicU64,
     agent_identity: Mutex<Option<String>>,
     activity_revision: AtomicU64,
-    /// The daemon owns this file until the pane and its PTY child are gone.
     _context_file: Option<ContextFile>,
 }
 
@@ -548,17 +481,11 @@ impl Drop for ContextFile {
 
 const CHILD_EXIT_GRACE: Duration = Duration::from_millis(250);
 
-/// Poll without letting a process-library implementation turn pane teardown
-/// into an unbounded wait. `portable-pty`'s Unix `kill` starts with SIGHUP and
-/// can return before its SIGKILL fallback, so the caller must retain control
-/// of the final escalation.
 fn child_exited_within(child: &mut dyn portable_pty::Child, timeout: Duration) -> bool {
     let deadline = Instant::now() + timeout;
     loop {
         match child.try_wait() {
             Ok(Some(_)) => return true,
-            // A failed status query does not establish that the process is
-            // gone. Escalate and leave the waiter with the child handle.
             Err(_) => return false,
             Ok(None) if Instant::now() >= deadline => return false,
             Ok(None) => std::thread::sleep(Duration::from_millis(10)),
@@ -566,9 +493,6 @@ fn child_exited_within(child: &mut dyn portable_pty::Child, timeout: Duration) -
     }
 }
 
-/// End an owned PTY child without allowing a stuck wait to hold up a session
-/// close or Tokio runtime shutdown. The detached waiter still reaps a killed
-/// child once the platform reports its exit.
 fn terminate_owned_child(mut child: Box<dyn portable_pty::Child + Send>) {
     let pid = child.process_id().and_then(|pid| i32::try_from(pid).ok());
     let _ = child.kill();
@@ -578,9 +502,6 @@ fn terminate_owned_child(mut child: Box<dyn portable_pty::Child + Send>) {
 
     #[cfg(unix)]
     if let Some(pid) = pid {
-        // The child is ours, so PID reuse cannot occur before its wait handle
-        // is dropped. SIGKILL covers portable-pty's failed-SIGHUP path.
-        // SAFETY: kill takes scalar arguments; pid is the unreaped child checked above.
         let _ = unsafe { libc::kill(pid, libc::SIGKILL) };
         if child_exited_within(&mut *child, CHILD_EXIT_GRACE) {
             return;
@@ -592,7 +513,6 @@ fn terminate_owned_child(mut child: Box<dyn portable_pty::Child + Send>) {
     });
 }
 
-/// Closing a pane terminates its process so the PTY reader thread exits.
 impl Drop for Pane {
     fn drop(&mut self) {
         self.reader.shutdown();
@@ -606,16 +526,11 @@ impl Drop for Pane {
                 return;
             }
             if proc::start_identity(*pid).as_deref() == Some(start) {
-                // SAFETY: scalar arguments; pid is positive (checked on adoption) and
-                // its start identity still matches the adopted child.
                 let _ = unsafe { libc::kill(*pid, libc::SIGTERM) };
                 let (pid, start) = (*pid, start.clone());
-                // An adopted child has no wait handle in this daemon. Recheck
-                // its kernel identity before escalating an ignored signal.
                 std::thread::spawn(move || {
                     std::thread::sleep(CHILD_EXIT_GRACE);
                     if proc::start_identity(pid).as_deref() == Some(start.as_str()) {
-                        // SAFETY: scalar arguments; same positive pid and identity recheck as above.
                         let _ = unsafe { libc::kill(pid, libc::SIGKILL) };
                     }
                 });
@@ -624,8 +539,6 @@ impl Drop for Pane {
     }
 }
 
-/// Coordinates a PTY reader at poll/read boundaries. A handoff waits for the
-/// acknowledgement before another process receives a duplicated master.
 struct ReaderControl {
     state: Mutex<ReaderState>,
     changed: Condvar,
@@ -697,8 +610,6 @@ impl ReaderControl {
         }
     }
 
-    /// Returns false once teardown begins. The acknowledgement is published
-    /// before waiting, so a caller that observes it knows no read is active.
     fn wait_if_paused(&self) -> bool {
         let mut state = match self.state.lock() {
             Ok(state) => state,
@@ -740,9 +651,6 @@ struct PaneState {
 }
 
 impl PaneState {
-    /// Record one observation and return the previous state plus this state's
-    /// age. Holding both values together makes the returned transition real
-    /// even when multiple clients snapshot at the same time.
     fn transition(&mut self, next: AgentStateKind, now: Instant) -> (Option<AgentStateKind>, u64) {
         let previous = self.last;
         self.since = state_since_after(previous, next, self.since, now);
@@ -754,13 +662,11 @@ impl PaneState {
     }
 }
 
-/// Validate downloaded detection rules against the same schema used at startup.
 pub fn validate_agent_manifest(source: &str) -> Result<String> {
     let manifest: manifest::Manifest = toml::from_str(source).context("parse agent manifest")?;
     manifest::validate(&manifest)?;
     Ok(manifest.name)
 }
-/// Kept in step with the CLI: a prompt is one atomic PTY writer submission.
 const MAX_PROMPT_BYTES: usize = 64 * 1024;
 
 pub fn socket_path(session: &str) -> PathBuf {
@@ -768,16 +674,11 @@ pub fn socket_path(session: &str) -> PathBuf {
 }
 
 fn hook_socket_path() -> PathBuf {
-    // Keep hook transport out of the public socket directory: `session ls`
-    // deliberately scans its direct `*.sock` children. A PID is unique among
-    // concurrent daemons and keeps this path comfortably under sockaddr limits.
     socket_dir()
         .join("hooks")
         .join(format!("{}.sock", std::process::id()))
 }
 
-/// Directory holding one `<session>.sock` per live session. `session ls` scans
-/// it, so it is part of the public surface.
 pub fn socket_dir() -> PathBuf {
     let runtime = env::var_os("XDG_RUNTIME_DIR").map(PathBuf::from);
     let home = dirs::home_dir();
@@ -836,8 +737,6 @@ pub async fn run(session_name: String) -> Result<()> {
                 hook_socket.display()
             );
         }
-        // A PID-reused stale socket is safe to remove only after this process
-        // has exclusively bound the public session name. A live socket is not.
         if let Err(error) = remove_stale_socket(&hook_socket).await {
             drop(listener);
             let _ = socket_safety::remove(&socket, endpoint_identity);
@@ -850,7 +749,6 @@ pub async fn run(session_name: String) -> Result<()> {
         return Err(error).context("link stable Ködade hook socket");
     }
     drop(startup_lock);
-    // Binding succeeded, so no live daemon owns this session: safe to restore.
     let session = match load_session(&session_name) {
         Ok(session) => Arc::new(session),
         Err(error) => {
@@ -860,8 +758,6 @@ pub async fn run(session_name: String) -> Result<()> {
             return Err(error);
         }
     };
-    // The socket name wins over whatever the state file recorded (it may have
-    // been renamed or copied), so `save` and teardown stay on this path.
     *session.name.lock().expect("name lock poisoned") = session_name.clone();
     *session.socket.lock().expect("socket lock poisoned") = socket.clone();
     session.run_plugin_hooks("startup", None);
@@ -873,7 +769,6 @@ pub async fn run(session_name: String) -> Result<()> {
     serve_listener(listener, session, sigterm).await
 }
 
-/// Hidden daemon mode used by a source daemon during a live upgrade.
 pub async fn run_import(
     session_name: String,
     handoff_path: PathBuf,
@@ -889,7 +784,6 @@ pub async fn run_import(
         .await
         .context("join handoff receiver")?
         .context("receive live handoff")?;
-    // SAFETY: received.fds were just taken from SCM_RIGHTS; the importer takes sole ownership.
     let session = unsafe { Session::import_handoff(received.manifest, received.fds) }?;
     let session = Arc::new(session);
     let listener = handoff::bind_listener(&staged_socket).context("bind staged daemon socket")?;
@@ -901,8 +795,6 @@ pub async fn run_import(
         .hook_socket
         .lock()
         .expect("hook socket lock poisoned") = final_hook;
-    // Install before acknowledging readiness: SIGTERM must never use the default
-    // disposition once the source releases ownership.
     let sigterm = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())
         .context("install SIGTERM handler")?;
     let mut control = received.stream;
@@ -910,8 +802,6 @@ pub async fn run_import(
         handoff::ready(&mut control)?;
         handoff::wait_commit(&mut control)?;
         handoff::committed(&mut control)?;
-        // A lost acknowledgment can still roll the source back. Do not read
-        // output or acquire deletion rights until it releases ownership.
         handoff::wait_release(&mut control)
     })
     .await
@@ -926,8 +816,6 @@ pub async fn run_import(
         pane.flush_terminal_replies();
         pane.reader.resume();
     }
-    // Every fallible staging operation completed before acknowledgment. The
-    // published listener is already registered with the replacement runtime.
     serve_listener(listener, session, sigterm).await
 }
 
@@ -965,16 +853,11 @@ async fn serve_listener(
     }
 }
 
-/// Restore this session from its state file when one is present and valid; a
-/// corrupt or foreign file is moved aside and a clean session starts instead.
 fn load_session(name: &str) -> Result<Session> {
     if let Some(path) = persist::session_file_path(name) {
         match persist::read_session_file(&path) {
             Ok(Some(mut file)) => {
                 let resume_agents = persist::resume_agents_setting();
-                // The file may have been copied or survived a partial rename;
-                // the bound public name and its hook link are authoritative
-                // before restored panes inherit their environment.
                 file.name = name.to_owned();
                 return Session::restore(file, resume_agents);
             }
@@ -991,8 +874,6 @@ fn load_session(name: &str) -> Result<Session> {
     Session::spawn(80, 24, name.to_owned())
 }
 
-/// Watch the update stream and persist the layout, debounced, whenever a real
-/// mutation (not PTY output) advances the generation counter.
 async fn persist_loop(session: Arc<Session>) {
     let mut updates = session.updates.subscribe();
     let mut last_saved = session.layout_generation.load(Ordering::Relaxed);
@@ -1009,7 +890,6 @@ async fn persist_loop(session: Arc<Session>) {
                 continue;
             }
         }
-        // Also bounds retries when a write fails without another notification.
         tokio::time::sleep(persist::DEBOUNCE).await;
         match session.save() {
             Ok(generation) => last_saved = generation,
@@ -1018,9 +898,6 @@ async fn persist_loop(session: Arc<Session>) {
     }
 }
 
-/// Persist a bounded replay at most every two seconds after output or layout
-/// changes. Layout persistence remains independent and never writes terminal
-/// text by default.
 async fn history_loop(session: Arc<Session>) {
     let mut saved = (0, 0);
     loop {
@@ -1049,9 +926,6 @@ async fn remove_stale_socket(socket: &Path) -> Result<()> {
         Ok(Err(e)) if e.raw_os_error() == Some(libc::ECONNREFUSED) => {}
         _ => bail!("Ködade CLI socket may still be live: {}", socket.display()),
     }
-    // BSD can also return ECONNREFUSED for a full stream listen backlog.
-    // A datagram probe does not enqueue a stream connection: a live stream
-    // endpoint reports EPROTOTYPE even when its accept queue is saturated.
     let probe = std::os::unix::net::UnixDatagram::unbound()?;
     match probe.connect(socket) {
         Err(e) if e.raw_os_error() == Some(libc::ECONNREFUSED) => {}
@@ -1061,8 +935,6 @@ async fn remove_stale_socket(socket: &Path) -> Result<()> {
     Ok(())
 }
 
-/// Validate the single path component used for a session's socket and state
-/// file. Clients should call this before deriving either path.
 pub fn validate_session_name(session: &str) -> Result<()> {
     if session.is_empty()
         || session.len() > 64
@@ -1141,10 +1013,6 @@ impl Session {
         Ok(session)
     }
 
-    /// Rebuild a session from a persisted file: fresh panes spawned in each saved
-    /// cwd (falling back to the workspace root, then home), ids re-allocated so
-    /// they never collide with a stale file. `resume_agents` re-runs an agent's
-    /// resume command in place of the raw one. Trees are validated by the caller.
     fn restore(file: persist::SessionFile, resume_agents: bool) -> Result<Self> {
         let (updates, _) = broadcast::channel(64);
         let (shutdown, _) = broadcast::channel(16);
@@ -1200,8 +1068,6 @@ impl Session {
             let mut tabs = Vec::new();
             let mut tab_ids: HashMap<u64, TabId> = HashMap::new();
             for saved_tab in &saved.tabs {
-                // Spawn a fresh pane per saved pane, mapping old id -> new id so
-                // the tree and focus can be remapped afterwards.
                 let mut pane_ids: HashMap<PaneId, PaneId> = HashMap::new();
                 for saved_pane in &saved_tab.panes {
                     let cwd = restore_cwd(saved_pane.cwd.clone(), saved.root.clone());
@@ -1211,8 +1077,6 @@ impl Session {
                         .as_ref()
                         .and(saved_pane.native_session.as_ref())
                         .cloned();
-                    // A native resume owns its pane's first output; replay only
-                    // plain-shell restorations so it can never overwrite it.
                     let replay = command
                         .is_none()
                         .then(|| replay.get(&saved_pane.id).cloned())
@@ -1287,8 +1151,6 @@ impl Session {
         Ok(session)
     }
 
-    /// Snapshot the current layout into a serializable [`persist::SessionFile`].
-    /// Reads live pane titles and cached cwds; never blocks on process lookups.
     fn build_file(&self) -> persist::SessionFile {
         let state = self.state.lock().expect("state lock poisoned");
         let panes = self.panes.lock().expect("pane lock poisoned");
@@ -1344,8 +1206,6 @@ impl Session {
         }
     }
 
-    /// Read the persisted/script projection without observing another
-    /// connection's brief compatibility staging.
     fn build_file_stable(&self) -> Result<persist::SessionFile> {
         let _dispatch = self
             .view_dispatch
@@ -1354,8 +1214,6 @@ impl Session {
         Ok(self.build_file())
     }
 
-    /// Snapshot layout ids and runtime state only after every source reader
-    /// acknowledges its pause. `CapturedHandoff` is the rollback authority.
     fn capture_handoff(&self) -> Result<CapturedHandoff> {
         let file = self.build_file_stable()?;
         file.validate()?;
@@ -1402,7 +1260,6 @@ impl Session {
         Ok(captured)
     }
 
-    /// Freeze source mutation and transfer ownership only after target readiness.
     fn upgrade(&self, binary: Option<PathBuf>) -> Result<()> {
         let _upgrade_lock = self
             .upgrade_lock
@@ -1425,8 +1282,6 @@ impl Session {
             Some(binary) => binary,
             None => {
                 let executable = std::env::current_exe().context("find current executable")?;
-                // Linux marks a running executable as deleted after an atomic
-                // update. The original path now names the verified replacement.
                 #[cfg(target_os = "linux")]
                 let executable = {
                     use std::os::unix::ffi::{OsStrExt, OsStringExt};
@@ -1500,16 +1355,9 @@ impl Session {
         Ok(())
     }
 
-    /// Rebuild session layout with its original ids around imported PTY masters.
-    /// Readers remain paused until the transport ownership stage completes.
-    ///
-    /// # Safety
-    /// Every descriptor in `fds` must be open and owned by the caller, who must not use or
-    /// close it after this call.
     unsafe fn import_handoff(manifest: handoff::HandoffManifest, fds: Vec<RawFd>) -> Result<Self> {
         let fds: Vec<OwnedFd> = fds
             .into_iter()
-            // SAFETY: the caller transfers ownership of each descriptor.
             .map(|fd| unsafe { OwnedFd::from_raw_fd(fd) })
             .collect();
         manifest.session.validate()?;
@@ -1573,7 +1421,6 @@ impl Session {
                         .map_err(|_| anyhow!("pane lock poisoned"))?
                         .insert(
                             PaneId(saved_pane.id),
-                            // SAFETY: into_raw_fd releases our ownership to the pane.
                             Arc::new(unsafe {
                                 Pane::import_handoff(
                                     runtime,
@@ -1619,7 +1466,6 @@ impl Session {
         Ok(session)
     }
 
-    /// Publish a snapshot and return the generation it represents.
     fn save(&self) -> Result<u64> {
         self.save_with(persist::write_session_file)
     }
@@ -1638,7 +1484,6 @@ impl Session {
         self.save_locked_with(publish)
     }
 
-    // Caller holds dispatch; final SIGTERM publication intentionally allows closing.
     fn save_locked(&self) -> Result<u64> {
         self.save_locked_with(persist::write_session_file)
     }
@@ -1667,8 +1512,6 @@ impl Session {
         let Some(state_path) = persist::session_file_path(&file.name) else {
             return Ok(());
         };
-        // Output can change cwd/title without a layout mutation. Publish this
-        // exact identity first; a crash between writes safely rejects old replay.
         persist::write_session_file(&state_path, &file)?;
         let panes = self
             .panes
@@ -1705,7 +1548,6 @@ impl Session {
         WorkspaceId(self.next_id())
     }
 
-    /// Current session name (see [`Session::name`]).
     fn session_name(&self) -> String {
         self.name.lock().expect("name lock poisoned").clone()
     }
@@ -1717,8 +1559,6 @@ impl Session {
             .clone()
     }
 
-    /// Publish a session event to subscribed connections. Never fails: with no
-    /// subscribers the send is a no-op.
     fn emit(&self, event: Event) {
         let name = match &event {
             Event::PaneOpened { .. } => "pane_opened",
@@ -1767,8 +1607,6 @@ impl Session {
         self.new_pane_with_id_replay(self.pane_id(), title, cwd, command, replay, None, env)
     }
 
-    /// Spawn a pane under a caller-chosen id, used by `layout apply` so a pane
-    /// that is already alive keeps its id.
     fn new_pane_with_id(
         &self,
         id: PaneId,
@@ -1869,9 +1707,6 @@ impl Session {
         )
     }
 
-    /// The cwd a new pane should inherit: the focused pane's live cwd, then the
-    /// workspace root. `explicit` short-circuits both. Never holds the state or
-    /// pane lock while `lsof`/`ps` run.
     fn inherit_cwd(
         &self,
         workspace: WorkspaceId,
@@ -1904,9 +1739,6 @@ impl Session {
         live.or(root)
     }
 
-    /// Handle `NewPane`: spawn into a workspace (default: active), either as a
-    /// new tab (`split: None`) or by splitting a tab's focused pane. The new
-    /// pane and its tab/workspace become active so the reply snapshot names it.
     fn new_pane_message(
         &self,
         workspace: Option<WorkspaceId>,
@@ -1934,8 +1766,6 @@ impl Session {
             .transpose()?;
         let pane =
             self.new_workspace_pane_with_context(target, &title, cwd, command, context_file)?;
-        // Allocate the tab id up front; `tab_id` locks state and must not be
-        // called while the guard below is held.
         let new_tab_id = self.tab_id();
         let mut state = self
             .state
@@ -1949,7 +1779,6 @@ impl Session {
             .expect("target workspace exists");
         match split {
             Some(axis) => {
-                // Split the requested tab when it exists, else the active one.
                 let tab_id = tab
                     .filter(|id| workspace.tabs.iter().any(|item| item.id == *id))
                     .unwrap_or(workspace.active_tab);
@@ -2095,8 +1924,6 @@ impl Session {
         }
     }
 
-    /// One-shot CLI requests share the persisted selection until a Hello
-    /// establishes an interactive view. Preserve focus-then-act script flows.
     fn handle_script(&self, message: ClientMessage) -> Result<()> {
         let _dispatch = self
             .view_dispatch
@@ -2113,9 +1940,6 @@ impl Session {
         result
     }
 
-    /// Dispatch one connection-scoped request through the legacy global
-    /// mutation implementation without allowing that temporary selection to
-    /// escape to a different socket or into persisted state.
     fn handle_view(&self, message: ClientMessage, view: &mut ClientView) -> Result<()> {
         if let ClientMessage::SetTerminalColors { colors } = message {
             view.terminal_colors = colors;
@@ -2178,16 +2002,9 @@ impl Session {
             .lock()
             .map_err(|_| anyhow!("view dispatch lock poisoned"))?;
         self.ensure_mutation_open()?;
-        // Set the foreground application's dimensions before delivering input;
-        // it may inspect its PTY immediately when the write wakes it.
         if matches!(message, ClientMessage::Input { .. }) {
             self.resize_view_locked(view)?;
         }
-        // A view-changing operation becomes the PTY size arbiter. This is
-        // under the same dispatch lock as selection staging, so another client
-        // cannot publish its dimensions between the arbitration and dispatch.
-        // Read-only queries deliberately do not resize a session another client
-        // is using.
         if !matches!(
             message,
             ClientMessage::Query(_) | ClientMessage::Subscribe | ClientMessage::ReadPane { .. }
@@ -2226,8 +2043,6 @@ impl Session {
         }
         drop(state);
         if result.is_ok() && Self::message_updates_terminal_colors(&message) {
-            // Focus and pane-creation commands select their destination during
-            // dispatch, so publish the view's colors to that final pane too.
             self.set_view_terminal_colors(view)?;
         }
         if result.is_ok()
@@ -2252,8 +2067,6 @@ impl Session {
     }
 
     fn set_view_terminal_colors(&self, view: &ClientView) -> Result<()> {
-        // CLI/script connections never render a palette, so their absent
-        // report must not clear the palette supplied by an interactive view.
         if !view.terminal_colors_reported {
             return Ok(());
         }
@@ -2296,9 +2109,6 @@ impl Session {
         )
     }
     fn notify(&self) {
-        // Every mutation funnels through here (directly or via `resize`), so this
-        // is the one place the persist generation needs to advance. PTY output
-        // sends on `updates` without calling `notify`, so it never bumps it.
         self.layout_generation.fetch_add(1, Ordering::Relaxed);
         let _ = self.updates.send(());
     }
@@ -2312,14 +2122,11 @@ impl Session {
         let (generation, cleared_native) =
             pane.track_agent_identity(&detection.agent, process, detection.identity_from_hook);
         if cleared_native {
-            // Retiring a conversation is a persistence mutation even when its
-            // pane is hidden and terminal-output persistence is disabled.
             self.notify();
         }
         generation
     }
 
-    /// Clear the restored flag once a client has attached (`Hello`).
     fn clear_restored(&self) {
         self.restored.store(false, Ordering::Relaxed);
     }
@@ -2354,9 +2161,6 @@ impl Session {
             .collect())
     }
 
-    /// Parse the whole replacement set before holding the active cache lock.
-    /// A bad local override therefore leaves the running detection behavior
-    /// untouched until the user fixes it and retries reload.
     fn reload_manifests(&self) -> Result<Vec<ManifestInfo>> {
         let replacement = manifest::load()?;
         {
@@ -2423,16 +2227,11 @@ impl Session {
         (workspace, tab, focused)
     }
 
-    /// Project shared panes through either the persisted/script selection or a
-    /// connection's independent view.  Detection remains session-wide; only
-    /// selection and scrollback are viewer state.
     fn snapshot_for(&self, view: Option<&ClientView>) -> Result<LayoutSnapshot> {
         let mut state = self
             .state
             .lock()
             .map_err(|_| anyhow!("state lock poisoned"))?;
-        // Refresh git-derived sidebar metadata at most every 2 s. Snapshot
-        // rendering itself must not canonicalize worktree paths per frame.
         refresh_workspace_metadata(&mut state, Instant::now());
         let (workspace, tab, focused) = Self::view_selection(&state, view);
         let tree = if tab.zoomed || view.is_some_and(|view| view.compact) {
@@ -2441,8 +2240,6 @@ impl Session {
             tab.tree.clone()
         };
         let mut ids = Vec::new();
-        // Compact clients still need every pane's identity for the switcher;
-        // the projected tree controls visibility and physical PTY sizing.
         layout::leaves(
             if view.is_some_and(|view| view.compact) {
                 &tab.tree
@@ -2464,18 +2261,12 @@ impl Session {
             .iter()
             .map(|(id, pane)| (*id, pane.detect(&manifests, now)))
             .collect();
-        // Age is tracked once per snapshot, after detection settles on a state.
-        // The same pass spots transitions into blocked/done and queues a
-        // notification once (track_state's mutation makes it idempotent across
-        // the concurrent snapshot calls of every attached client).
         let mut ages = HashMap::new();
         for (id, pane) in panes.iter() {
             let detection = &detections[id];
             self.track_pane_agent(pane, detection, &pane.process_evidence(now, false));
             let (previous, age) = pane.transition_state(detection.state, now);
             ages.insert(*id, age);
-            // The `track_state` write above makes this fire once per real
-            // transition even when several clients snapshot concurrently.
             if let Some(from) = previous.filter(|from| *from != detection.state) {
                 self.emit(Event::AgentStateChanged {
                     pane: *id,
@@ -2486,8 +2277,6 @@ impl Session {
             let agent_known = detection.agent.is_some() || detection.from_hook;
             if should_notify(previous, detection.state, agent_known) {
                 if let Some((workspace, tab)) = locate_pane(&state, *id) {
-                    // Prefer the manifest display; a hook-only agent falls back to
-                    // its pane title so the toast still names something useful.
                     let agent = detection
                         .agent
                         .clone()
@@ -2500,9 +2289,6 @@ impl Session {
             .into_iter()
             .filter_map(|id| {
                 panes.get(&id).map(|pane| {
-                    // The parser stays at its live screen between snapshots;
-                    // this view's offset is installed only long enough to
-                    // render its own historical viewport.
                     let offset = view
                         .and_then(|view| view.scroll.get(&id).copied())
                         .unwrap_or(0);
@@ -2519,7 +2305,6 @@ impl Session {
                         state: detections[&id].state,
                         state_reason: detections[&id].reason.clone(),
                         state_age_secs: ages[&id],
-                        // `detect` already refreshed this pane's cache this tick.
                         cwd: pane.cwd(now),
                     }
                 })
@@ -2567,9 +2352,6 @@ impl Session {
         })
     }
 
-    /// Snapshot one pane wherever it lives, including background tabs and
-    /// workspaces that `snapshot` (active tab only) leaves out. This is what
-    /// `agent wait` / `pane wait-output` poll.
     fn pane_snapshot(&self, id: PaneId) -> Result<PaneSnapshot> {
         let (focused, location) = {
             let state = self
@@ -2629,8 +2411,6 @@ impl Session {
         })
     }
 
-    /// Validate the expected agent identity and generation immediately before
-    /// writing. This closes the client-side query/write race for automation.
     fn prompt_agent(
         &self,
         id: PaneId,
@@ -2680,8 +2460,6 @@ impl Session {
         self.pane_snapshot(id)
     }
 
-    /// Consume one OSC 52 write only for this attached connection's focused
-    /// pane. Clipboard data is neither replayed nor exposed through queries.
     fn view_clipboard(
         &self,
         view: &ClientView,
@@ -2692,8 +2470,6 @@ impl Session {
             Self::view_selection(&state, Some(view)).2
         };
         let panes = self.panes.lock().ok()?;
-        // Advance this connection's cursor for every pane now. A hidden-pane
-        // request is intentionally dropped, never delivered after a later focus.
         seen.retain(|id, _| panes.contains_key(id));
         let mut current = None;
         for (id, pane) in panes.iter() {
@@ -2742,8 +2518,6 @@ impl Session {
             .collect()
     }
 
-    /// Queues a notification with the next sequence number, capping the ring at
-    /// 64 so a long-lived session never grows the queue without bound.
     fn push_notification(
         &self,
         pane: PaneId,
@@ -2768,18 +2542,13 @@ impl Session {
             queue.drain(0..overflow);
         }
         drop(queue);
-        // Subscribed connections read notifications off the event stream; #10's
-        // `ServerMessage::Notification` stays for plain attached clients.
         self.emit(Event::Notification(notification));
     }
 
-    /// Highest sequence handed out so far. A client records this at attach time
-    /// so it only ever receives notifications raised after it connected.
     fn notify_high_water(&self) -> u64 {
         self.notify_seq.load(Ordering::Relaxed)
     }
 
-    /// Notifications newer than `after`, oldest first.
     fn notifications_since(&self, after: u64) -> Vec<Notification> {
         self.notifications
             .lock()
@@ -2821,7 +2590,6 @@ impl Session {
             .size
             .lock()
             .map_err(|_| anyhow!("size lock poisoned"))? = (view.cols, view.rows);
-        // Resizing needs only the layout tree, not a full screen/agent snapshot.
         let tree = {
             let state = self
                 .state
@@ -2862,8 +2630,6 @@ impl Session {
         self.resize(cols, rows)
     }
 
-    /// Read a pane's text for the client's copy mode / `pane read` (see
-    /// `Pane::read_text`). Errors when the pane id is unknown.
     fn read_pane_text(
         &self,
         id: PaneId,
@@ -2890,7 +2656,6 @@ impl Session {
 
     fn handle(&self, message: ClientMessage) -> Result<()> {
         self.ensure_mutation_open()?;
-        // Callers hold view_dispatch: no other script can redirect the action.
         let targeted = match &message {
             ClientMessage::ClosePaneId { id } => Some((*id, ClientMessage::ClosePane)),
             ClientMessage::ZoomPaneId { id } => Some((*id, ClientMessage::ZoomPane)),
@@ -2932,8 +2697,6 @@ impl Session {
             return self.handle(action);
         }
         match message {
-            // `Version` / `Session` / `Schema` queries, `Subscribe`, and
-            // `ReadPane` are answered by `serve_client`; no state changes here.
             ClientMessage::Query(_)
             | ClientMessage::Subscribe
             | ClientMessage::ReadPane { .. }
@@ -3176,7 +2939,6 @@ impl Session {
                     .iter_mut()
                     .find(|item| item.id == active)
                     .expect("active workspace exists");
-                // The wire index is one-based; out-of-range positions do nothing.
                 if let Some(tab) = index
                     .checked_sub(1)
                     .and_then(|index| workspace.tabs.get(index as usize))
@@ -3207,7 +2969,6 @@ impl Session {
                     .lock()
                     .map_err(|_| anyhow!("state lock poisoned"))?;
                 let tab = Self::active_tab_mut(&mut state);
-                // Focus follows the pane, so only the tree changes.
                 if let Some(target) = layout::focus_neighbor(&tab.tree, tab.focused, direction) {
                     let focused = tab.focused;
                     layout::swap(&mut tab.tree, focused, target);
@@ -3260,7 +3021,6 @@ impl Session {
                     .iter()
                     .position(|item| item.id == state.active_workspace)
                     .unwrap_or(0);
-                // Wrap in both directions without going negative.
                 let next = (index as isize + delta as isize).rem_euclid(count as isize) as usize;
                 state.active_workspace = state.workspaces[next].id;
                 drop(state);
@@ -3299,7 +3059,6 @@ impl Session {
                 self.notify();
             }
             ClientMessage::SetWorkspaceColor { id, color } => {
-                // Reject anything that is not `#` + 6 hex digits; `None` clears it.
                 if let Some(hex) = &color {
                     if !is_hex_color(hex) {
                         bail!("workspace color must be #rrggbb, got {hex:?}");
@@ -3320,8 +3079,6 @@ impl Session {
                 if !root.is_dir() {
                     bail!("launch path must be a directory: {}", root.display());
                 }
-                // Dispatch holds view_dispatch across lookup and creation, so
-                // simultaneous launches cannot create duplicate workspaces.
                 let (existing, name) = {
                     let state = self
                         .state
@@ -3365,7 +3122,6 @@ impl Session {
                 })?;
             }
             ClientMessage::NewWorkspace { name, root, env } => {
-                // A workspace root seeds its first pane's cwd; later panes inherit.
                 validate_workspace_env(&env)?;
                 let pane = self.new_pane_with_id_replay(
                     self.pane_id(),
@@ -3539,8 +3295,6 @@ impl Session {
                 let pane = Arc::clone(pane);
                 drop(panes);
                 if let Some(native_session) = native_session.filter(valid_native_session) {
-                    // Retire the previous foreground identity before assigning
-                    // this report, so its next detection cannot erase a new ID.
                     let manifests = self.manifests.lock().expect("manifest lock poisoned");
                     let (detection, process) = pane.detect_fresh(&manifests, Instant::now());
                     pane.track_agent_identity(
@@ -3554,8 +3308,6 @@ impl Session {
                         .expect("native session lock poisoned") = Some(native_session);
                 }
                 if changed && matches!(state, AgentStateKind::Working | AgentStateKind::Blocked) {
-                    // Hook reports are authoritative lifecycle transitions even
-                    // before the next snapshot updates sidebar state.
                     pane.activity_revision.fetch_add(1, Ordering::Relaxed);
                 }
                 self.notify();
@@ -3585,7 +3337,6 @@ impl Session {
                 state.active_workspace,
             )
         };
-        // Spawn before taking the state lock: id allocation also reads session state.
         let fresh_pane = needs_fresh
             .then(|| self.new_workspace_pane(active, "shell", None, None))
             .transpose()?;
@@ -3625,7 +3376,6 @@ impl Session {
                     removed = Some(focused);
                 }
                 None => {
-                    // A workspace is never left without its final working tab.
                     let pane = fresh_pane.expect("last tab received a replacement pane");
                     tab.tree = LayoutTree::Leaf { pane };
                     tab.focused = pane;
@@ -3715,9 +3465,6 @@ impl Session {
         self.resize_current()
     }
 
-    /// Create a git-worktree workspace: run `git worktree add` under the
-    /// `[worktrees] directory`, then open a workspace `repo:branch` rooted in the
-    /// new worktree with a fresh shell tab (#22).
     fn new_worktree_workspace(
         &self,
         repo_root: PathBuf,
@@ -3732,7 +3479,6 @@ impl Session {
             .and_then(|name| name.to_str())
             .ok_or_else(|| anyhow!("repository path has no name"))?
             .to_owned();
-        // `<worktrees.directory>/<repo-basename>/<branch>`; a slashed branch nests.
         let dest = path
             .map(|path| {
                 if path.is_absolute() {
@@ -3776,8 +3522,6 @@ impl Session {
         self.resize_current()
     }
 
-    /// Open an already-registered linked worktree. Its directory is only read;
-    /// cleanup still goes through Git's registered-worktree checks.
     fn open_worktree_workspace(&self, repo_root: PathBuf, path: PathBuf) -> Result<()> {
         let repo = git::worktree_owner(&repo_root)
             .ok_or_else(|| anyhow!("{} is not inside a git repository", repo_root.display()))?;
@@ -3839,11 +3583,7 @@ impl Session {
         self.resize_current()
     }
 
-    /// Close a worktree workspace and, unless `keep`, `git worktree remove` its
-    /// directory. The directory is only ever removed when it is a registered
-    /// worktree of a known main repo, so nothing outside a worktree is deleted (#22).
     fn remove_worktree_workspace(&self, id: WorkspaceId, keep: bool) -> Result<()> {
-        // Resolve the worktree's own root and its main repo before we close it.
         let root = {
             let state = self
                 .state
@@ -3858,10 +3598,6 @@ impl Session {
         let removal = root
             .as_deref()
             .and_then(|root| git::main_worktree_root(root).map(|main| (main, root.to_path_buf())));
-        // Refuse a dirty or otherwise unremovable checkout before changing the
-        // session. A failed removal must leave the user's workspace and panes
-        // available to fix the problem. Git can remove a registered worktree
-        // even while a pane has it as its cwd on supported Unix platforms.
         if !keep {
             let Some((main, dest)) = removal else {
                 bail!("workspace is not a linked git worktree; refusing to remove its directory")
@@ -3900,8 +3636,6 @@ impl Session {
                 None => return Ok(()),
             };
             let pane_ids = if state.workspaces.len() == 1 {
-                // The last workspace is reset, not removed: its tabs go away and
-                // a fresh one takes their place, so no `WorkspaceClosed` here.
                 let workspace = &mut state.workspaces[index];
                 let old_tabs = std::mem::take(&mut workspace.tabs);
                 let mut ids = Vec::new();
@@ -3932,9 +3666,6 @@ impl Session {
                 state.active_workspace = state.workspaces[index.saturating_sub(1)].id;
                 ids
             };
-            // A cached child may have pointed at the workspace just removed.
-            // Refresh all relationships on the next snapshot rather than
-            // presenting a dangling parent for the cache interval.
             for workspace in &mut state.workspaces {
                 workspace.metadata_checked_at = None;
             }
@@ -3957,13 +3688,7 @@ impl Session {
 }
 
 impl Session {
-    /// Move a pane into another existing tab, splitting that tab's focused pane.
-    /// The pane keeps its PTY. A tab left empty by the move is closed, and a
-    /// workspace that would be left with no tabs at all gets a fresh shell tab
-    /// so later lookups (`active_tab`) always find one.
     fn move_pane_to_tab(&self, pane: PaneId, tab: TabId) -> Result<()> {
-        // Decide up front whether the source workspace would be emptied; the
-        // replacement pane has to be spawned before the state lock is taken.
         let replacement_workspace = {
             let state = self
                 .state
@@ -3996,12 +3721,11 @@ impl Session {
                 bail!("pane {} not found", pane.0);
             };
             if state.workspaces[workspace_index].tabs[tab_index].id == tab {
-                return Ok(()); // Already there: nothing to move.
+                return Ok(());
             }
             let Some((target_workspace, _)) = locate_tab(&state, tab) else {
                 bail!("tab {} not found", tab.0);
             };
-            // Detach from the source tab, dropping the tab when it empties.
             let workspace = &mut state.workspaces[workspace_index];
             match layout::close(workspace.tabs[tab_index].tree.clone(), pane) {
                 Some(tree) => {
@@ -4019,10 +3743,6 @@ impl Session {
                     }
                     events.push(Event::TabClosed { tab: removed });
                 }
-                // The source workspace's only tab: it cannot be left empty, so
-                // it is replaced by a fresh shell tab (a workspace always has
-                // at least one tab). Moving inside the same workspace would
-                // instead destroy the tab we are moving into, so that is an error.
                 None if workspace_index != target_workspace => {
                     let removed = workspace.tabs.remove(tab_index).id;
                     let pane = fresh_pane.expect("emptied workspace received a pane");
@@ -4040,7 +3760,6 @@ impl Session {
                 }
                 None => bail!("a workspace's last pane cannot be moved"),
             }
-            // Re-resolve the target: removing a tab may have shifted indices.
             let workspace = &mut state.workspaces[target_workspace];
             let Some(target) = workspace.tabs.iter_mut().find(|item| item.id == tab) else {
                 bail!("tab {} not found", tab.0);
@@ -4051,7 +3770,6 @@ impl Session {
             target.zoomed = false;
             workspace.active_tab = tab;
             let active = workspace.id;
-            // A cross-workspace move follows the pane, like `pane focus` does.
             state.active_workspace = active;
         }
         for event in events {
@@ -4060,8 +3778,6 @@ impl Session {
         self.resize_current()
     }
 
-    /// Rename a live session: the bound socket file and the state file move with
-    /// it, so `-s NEW` reaches the same daemon and PTYs.
     fn rename_session(&self, new_name: &str) -> Result<()> {
         validate_session_name(new_name)?;
         let old_name = self.session_name();
@@ -4071,10 +3787,6 @@ impl Session {
         let old_socket = self.socket_path();
         let new_socket = socket_path(new_name);
         let endpoint_identity = socket_safety::identity(&old_socket)?;
-        // Link-then-unlink instead of `exists()` + `rename`: `hard_link` fails
-        // when the target exists, so two daemons cannot race onto one name.
-        // The listener stays bound to the inode, so it answers on both paths
-        // until the old one is unlinked.
         match fs::hard_link(&old_socket, &new_socket) {
             Ok(()) => {}
             Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
@@ -4139,12 +3851,6 @@ impl Session {
         Ok(path)
     }
 
-    /// Replace the layout with a persisted one (`layout apply`). Panes whose ids
-    /// are still alive keep their PTY; every other pane named by a saved tree is
-    /// spawned fresh through the same path a cold restore uses — including the
-    /// saved command, run through the login shell in the saved cwd. Panes the
-    /// file does not mention are closed. A spawn failure leaves the session
-    /// untouched (the panes spawned so far are dropped).
     fn apply_layout(&self, file: kodade_cli_proto::SessionFile) -> Result<()> {
         file.validate()?;
         let live: Vec<PaneId> = self
@@ -4189,7 +3895,6 @@ impl Session {
                         .map_err(|_| anyhow!("state lock poisoned"))?;
                     state.workspaces = workspaces;
                     state.active_workspace = active_workspace;
-                    // Ids from the file are now in use, so never hand them out again.
                     state.next_id = state.next_id.max(highest);
                 }
                 let mut panes = self
@@ -4226,8 +3931,6 @@ impl Session {
                 self.resize_current()
             }
             Err(error) => {
-                // Roll back: the session state was never touched, so dropping the
-                // panes spawned so far restores the pre-apply world exactly.
                 let mut panes = self
                     .panes
                     .lock()
@@ -4244,9 +3947,6 @@ impl Session {
         }
     }
 
-    /// Build the workspace list `apply_layout` will install, spawning the panes
-    /// a saved tree names that are not already alive. Records every spawn in
-    /// `spawned` so the caller can undo them when a later spawn fails.
     #[allow(
         clippy::type_complexity,
         reason = "one-off tuple of rollback bookkeeping returned to a single caller"
@@ -4263,8 +3963,6 @@ impl Session {
         for saved in &file.workspaces {
             let mut tabs = Vec::new();
             for saved_tab in &saved.tabs {
-                // The tree is the layout of record; `panes` only carries the
-                // metadata for the ids it names (validate keeps them in step).
                 let mut leaves = Vec::new();
                 layout::leaves(&saved_tab.tree, &mut leaves);
                 for id in &leaves {
@@ -4330,7 +4028,6 @@ impl Session {
     }
 }
 
-/// Index of the workspace and tab holding `pane`, if any.
 fn locate_tab_of_pane(state: &SessionState, pane: PaneId) -> Option<(usize, usize)> {
     state
         .workspaces
@@ -4344,8 +4041,6 @@ fn locate_tab_of_pane(state: &SessionState, pane: PaneId) -> Option<(usize, usiz
         })
 }
 
-/// Index of the workspace and tab with id `tab`, if any. Tab ids are global, so
-/// this searches every workspace.
 fn locate_tab(state: &SessionState, tab: TabId) -> Option<(usize, usize)> {
     state
         .workspaces
@@ -4359,9 +4054,6 @@ fn locate_tab(state: &SessionState, tab: TabId) -> Option<(usize, usize)> {
         })
 }
 
-/// Refresh git-derived sidebar metadata at most every two seconds. Parent
-/// relationships are calculated from this cache, so hot screen snapshots do no
-/// filesystem work beyond the timed refresh.
 fn refresh_workspace_metadata(state: &mut SessionState, now: Instant) {
     let mut refreshed = false;
     for workspace in &mut state.workspaces {
@@ -4400,8 +4092,6 @@ fn refresh_workspace_metadata(state: &mut SessionState, now: Instant) {
     }
 }
 
-/// Whether two paths point at the same directory, comparing canonical forms so
-/// symlinks and `..` segments do not defeat the match.
 fn same_dir(a: &Path, b: &Path) -> bool {
     match (a.canonicalize(), b.canonicalize()) {
         (Ok(a), Ok(b)) => a == b,
@@ -4440,7 +4130,6 @@ fn sidebar_tab_info(
     }
 }
 
-/// Reorder the active tab by `delta` positions, clamped to the ends.
 fn move_tab(workspace: &mut Workspace, delta: i8) -> bool {
     let Some(index) = workspace
         .tabs
@@ -4459,8 +4148,6 @@ fn move_tab(workspace: &mut Workspace, delta: i8) -> bool {
     true
 }
 
-/// Move the focused pane into a new tab of its own, keeping its PTY alive.
-/// A tab holding a single pane has nothing to break out, so it is a no-op.
 fn break_pane(state: &mut SessionState) -> Option<TabId> {
     let active = state.active_workspace;
     let workspace = state.workspaces.iter_mut().find(|item| item.id == active)?;
@@ -4498,7 +4185,6 @@ fn break_pane(state: &mut SessionState) -> Option<TabId> {
     Some(id)
 }
 
-/// Focus a pane wherever it lives, activating its tab and workspace first.
 fn focus_pane_id(state: &mut SessionState, pane: PaneId) -> bool {
     let location = state
         .workspaces
@@ -4525,8 +4211,6 @@ fn focus_pane_id(state: &mut SessionState, pane: PaneId) -> bool {
 }
 
 impl Pane {
-    // Panes carry a lot of spawn context (size, session, cwd, command); grouping
-    // it into a struct would not make the single caller clearer.
     #[allow(
         clippy::too_many_arguments,
         reason = "single caller; a parameter struct would not clarify it"
@@ -4554,8 +4238,6 @@ impl Pane {
             pixel_height: 0,
         })?;
         let shell = env::var("SHELL").unwrap_or_else(|_| "/bin/sh".to_owned());
-        // With a command, the detection fallback name is the command basename;
-        // otherwise it's the login shell's.
         let spawn_process = run
             .as_ref()
             .and_then(|args| args.first())
@@ -4569,8 +4251,6 @@ impl Pane {
             });
         let mut command = CommandBuilder::new(&shell);
         command.arg("-l");
-        // Commands run through the login shell so agent CLIs keep their env and
-        // credentials handling; `exec` replaces the shell with the target.
         if let Some(args) = &run {
             command.arg("-c");
             command.arg(format!("exec {}", proc::shell_command(args)));
@@ -4578,14 +4258,11 @@ impl Pane {
         if let Some(dir) = &cwd {
             command.cwd(dir);
         }
-        // Panes render through Ködade's terminal, independently of the host's
-        // terminfo installation. Explicit workspace overrides remain available.
         command.env("TERM", "xterm-256color");
         command.env("COLORTERM", "truecolor");
         for (key, value) in environment {
             command.env(key, value);
         }
-        // Ködade's routing identity remains authoritative over workspace env.
         command.env("KODADE_PANE", id.0.to_string());
         command.env("KODADE_SOCKET", hook_socket);
         command.env("KODADE_SESSION", session);
@@ -4593,7 +4270,6 @@ impl Pane {
             command.env("KODADE_PLUGIN_CONTEXT", &context_file.path);
             command.env("KODADE_PLUGIN_CONTEXT_FORMAT", "json");
         }
-        // Scripts inside a pane call the same binary that hosts them.
         if let Ok(exe) = env::current_exe() {
             command.env("KODADE_BIN", exe);
         }
@@ -4662,8 +4338,6 @@ impl Pane {
         )
     }
 
-    /// Freeze this pane's reader and capture only bounded, replayable terminal
-    /// state. The caller owns resuming it on every failed handoff path.
     fn capture_handoff(&self) -> Result<(handoff::PaneRuntime, RawFd)> {
         self.reader.pause(Duration::from_secs(2))?;
         let result = (|| {
@@ -4802,19 +4476,12 @@ impl Pane {
         result
     }
 
-    /// Rebuild a pane around an SCM_RIGHTS master. It deliberately starts
-    /// paused: the source continues reading until the ownership stage commits.
-    ///
-    /// # Safety
-    /// `fd` must be an open PTY master owned by the caller, who must not use or close it
-    /// after this call.
     unsafe fn import_handoff(
         runtime: handoff::PaneRuntime,
         fd: RawFd,
         updates: broadcast::Sender<()>,
         output_generation: Arc<AtomicU64>,
     ) -> Result<Self> {
-        // SAFETY: the caller transfers ownership of fd.
         let master: Box<dyn MasterPty + Send> =
             Box::new(unsafe { handoff::ImportedMaster::from_raw_fd(fd) });
         let master_fd = master
@@ -4910,7 +4577,6 @@ impl Pane {
             _context_file: context_file,
             child: Mutex::new(None),
             adopted_child_owned: AtomicBool::new(false),
-            // Cleanup signals this PID; 0 or negative values would address process groups.
             adopted_child: runtime
                 .start_identity
                 .filter(|_| runtime.child_pid > 0)
@@ -4933,9 +4599,6 @@ impl Pane {
         })
     }
 
-    /// Send replies captured before a successful handoff before consuming new
-    /// PTY output. Failed imports never call this, so the source can continue
-    /// with its original queue.
     fn flush_terminal_replies(&self) {
         let replies = self
             .parser
@@ -4953,8 +4616,6 @@ impl Pane {
             }
         }
     }
-    /// Render a requested historical offset without leaving the shared parser
-    /// scrolled for another client. `set_scrollback` clamps to available history.
     fn snapshot_at(&self, offset: usize) -> (Screen, usize) {
         let mut parser = self.parser.lock().expect("PTY parser lock poisoned");
         parser.screen_mut().set_scrollback(offset);
@@ -4963,10 +4624,6 @@ impl Pane {
         parser.screen_mut().set_scrollback(0);
         (screen, actual)
     }
-    /// Full pane text for copy mode / `pane read`. With `scrollback`, walks the
-    /// vt100 history and appends the visible screen; otherwise just the visible
-    /// screen. `lines` keeps the last N lines. Returns the text and its line
-    /// count. The pane's live scroll offset is saved and restored.
     fn read_text(&self, scrollback: bool, lines: Option<usize>) -> (String, usize) {
         let mut parser = self.parser.lock().expect("PTY parser lock poisoned");
         let offset = parser.screen().scrollback();
@@ -4981,10 +4638,8 @@ impl Pane {
                 .map(String::from)
                 .collect()
         };
-        // Restore the live view the client scrolled to.
         parser.screen_mut().set_scrollback(offset);
         drop(parser);
-        // Drop trailing blank rows so `pane read` line counts track real output.
         while history.last().is_some_and(|line| line.is_empty()) {
             history.pop();
         }
@@ -5057,8 +4712,6 @@ impl Pane {
         self.detect_with_evidence(manifests, now, false).0
     }
 
-    /// Probe the PTY process group immediately. Guarded automation calls this
-    /// path so its identity check is not protected by the ordinary 2 s cache.
     fn detect_fresh(
         &self,
         manifests: &[manifest::Manifest],
@@ -5078,9 +4731,6 @@ impl Pane {
             let screen = live_screen_contents(&mut parser);
             (screen, parser.callbacks().title.clone())
         };
-        // portable-pty obtains the foreground process-group leader from the PTY itself.
-        // `ps` turns that portable pid into a basename without sysctl; unavailable leaders fall
-        // back to the login-shell process captured at spawn, with OSC terminal title as evidence.
         let process = self.process_evidence(now, fresh_process);
         let last_output = *self.last_output.lock().expect("output lock poisoned");
         let hook = self
@@ -5095,7 +4745,6 @@ impl Pane {
                 process_pid: hook.process_pid,
                 process_name: hook.process_name,
                 age: now.saturating_duration_since(hook.reported_at),
-                // A `done` report is released once the pane prints anything new.
                 output_since_report: last_output > hook.reported_at,
             });
         let output_age = now.saturating_duration_since(last_output);
@@ -5108,8 +4757,6 @@ impl Pane {
             output_age,
             hook,
         );
-        // A hook-backed adapter can run under Node/Python. Once it exits to a
-        // shell, ignore a stale title as an additional conservative guard.
         if process.name.as_deref().is_some_and(agent::is_shell)
             && self
                 .agent_identity
@@ -5127,9 +4774,6 @@ impl Pane {
         (detection, process)
     }
 
-    /// Return the generation associated with this detection. The first known
-    /// agent receives generation 1; a shell/replacement then a new agent always
-    /// receives a later value, which makes stale prompt guards fail closed.
     fn track_agent_identity(
         &self,
         agent: &Option<String>,
@@ -5140,9 +4784,6 @@ impl Pane {
             .agent_identity
             .lock()
             .expect("agent identity lock poisoned");
-        // A display label alone cannot distinguish two consecutive Codex
-        // processes, or a shell retaining an old OSC title. Include the live
-        // foreground PID/process when the platform can expose it.
         let next = agent.as_ref().map(|agent| {
             format!(
                 "{agent}|pid={}|process={}|hook={from_hook}",
@@ -5154,8 +4795,6 @@ impl Pane {
         });
         let mut cleared_native = false;
         if *identity != next {
-            // A native session belongs to the foreground agent process. Once it
-            // exits or is replaced, do not let its old conversation resurrect.
             if identity.is_some() {
                 cleared_native = self
                     .native_session
@@ -5173,7 +4812,6 @@ impl Pane {
         )
     }
 
-    /// Record one detection atomically and return the preceding state plus age.
     fn transition_state(
         &self,
         state: AgentStateKind,
@@ -5199,8 +4837,6 @@ impl Pane {
             .clone()
     }
 
-    /// Best cwd for persistence without forcing a fresh `ps`/`lsof`: the last
-    /// cached live cwd, falling back to the directory the pane was spawned in.
     fn saved_cwd(&self) -> Option<PathBuf> {
         self.process
             .lock()
@@ -5210,9 +4846,6 @@ impl Pane {
             .or_else(|| self.spawn_cwd.clone())
     }
 
-    /// Refresh the cached foreground-process name and cwd at most once per 2 s.
-    /// The pid comes from the PTY's process-group leader; one `ps` and one
-    /// `lsof` (or one procfs read) per pane per tick.
     fn refresh_process(&self, now: Instant, force: bool) {
         let mut process = self.process.lock().expect("process lock poisoned");
         if !force && now.saturating_duration_since(process.checked_at) < Duration::from_secs(2) {
@@ -5259,17 +4892,12 @@ fn validate_workspace_env(env: &HashMap<String, String>) -> Result<()> {
     Ok(())
 }
 
-/// Directory a restored pane should start in: its saved cwd if it still exists,
-/// else the workspace root, else the pane spawn's own default (home / `$SHELL`).
 fn restore_cwd(saved: Option<PathBuf>, root: Option<PathBuf>) -> Option<PathBuf> {
     saved
         .filter(|path| path.is_dir())
         .or_else(|| root.filter(|path| path.is_dir()))
 }
 
-/// The command a restored pane should run. Native conversation references are
-/// explicit per pane; the old manifest `--last` fallback is deliberately not
-/// used because two agents in one cwd would otherwise restore the same session.
 fn resume_command(
     pane: &persist::PaneFile,
     resume_agents: bool,
@@ -5343,9 +4971,6 @@ fn valid_native_session(native: &NativeSession) -> bool {
     )
 }
 
-/// Accept identity only from one of our fixed adapter/source pairs. Hook
-/// `source` is user-supplied protocol text, so it must never become a pane
-/// identity by itself.
 fn trusted_hook_agent(source: &str, native: Option<&NativeSession>) -> Option<String> {
     let native = native?;
     let (agent, display) = match (source, native.source.as_str(), native.agent.as_str()) {
@@ -5385,8 +5010,6 @@ fn native_resume_argv(native: &NativeSession) -> Option<Vec<String>> {
         ("kodade:claude-code", "claude", Some(id), None) => {
             Some(vec!["claude".into(), "--resume".into(), id.clone()])
         }
-        // `codex resume ID` launches the interactive TUI. `codex exec resume`
-        // is a non-interactive command and must never be used for a pane.
         ("kodade:codex", "codex", Some(id), None) => {
             Some(vec!["codex".into(), "resume".into(), id.clone()])
         }
@@ -5437,8 +5060,6 @@ fn native_resume_argv(native: &NativeSession) -> Option<Vec<String>> {
     }
 }
 
-/// Rebuild a layout tree with re-allocated pane ids. The caller validated that
-/// every leaf has a mapping, so a missing id would be a bug, not bad input.
 fn remap_tree(tree: &LayoutTree, ids: &HashMap<PaneId, PaneId>) -> LayoutTree {
     match tree {
         LayoutTree::Leaf { pane } => LayoutTree::Leaf {
@@ -5458,8 +5079,6 @@ fn remap_tree(tree: &LayoutTree, ids: &HashMap<PaneId, PaneId>) -> LayoutTree {
     }
 }
 
-/// Title for a new pane: the explicit name, else the run command's basename,
-/// else the interactive shell.
 fn pane_title(name: Option<&str>, command: Option<&[String]>) -> String {
     if let Some(name) = name {
         return name.to_owned();
@@ -5480,9 +5099,6 @@ fn tab_state(tab: &Tab, detections: &HashMap<PaneId, agent::Detection>) -> Agent
     )
 }
 
-/// Whether a state change should raise a notification (#10). Only genuine
-/// transitions into `blocked`/`done` for a pane with a known agent qualify; the
-/// initial detection at spawn (`last` is `None`) and same-state ticks never do.
 fn should_notify(last: Option<AgentStateKind>, next: AgentStateKind, agent_known: bool) -> bool {
     agent_known
         && matches!(next, AgentStateKind::Blocked | AgentStateKind::Done)
@@ -5490,7 +5106,6 @@ fn should_notify(last: Option<AgentStateKind>, next: AgentStateKind, agent_known
         && last != Some(next)
 }
 
-/// Finds the workspace and tab that currently own `pane`, if any.
 fn locate_pane(state: &SessionState, pane: PaneId) -> Option<(WorkspaceId, TabId)> {
     for workspace in &state.workspaces {
         for tab in &workspace.tabs {
@@ -5502,8 +5117,6 @@ fn locate_pane(state: &SessionState, pane: PaneId) -> Option<(WorkspaceId, TabId
     None
 }
 
-/// `state_since` moves to `now` only when the detected state changes; an
-/// unchanged state keeps its original start so the age keeps growing.
 fn state_since_after(
     last: Option<AgentStateKind>,
     next: AgentStateKind,
@@ -5526,15 +5139,12 @@ fn scroll_offset_after_delta(offset: usize, delta: i16, available: usize) -> usi
     next.min(available)
 }
 
-/// A `#rrggbb` color literal: a leading `#` and exactly six hex digits (#19).
 fn is_hex_color(value: &str) -> bool {
     value
         .strip_prefix('#')
         .is_some_and(|rest| rest.len() == 6 && rest.bytes().all(|b| b.is_ascii_hexdigit()))
 }
 
-/// Poll a private duplicate of the PTY master. Polling at 50 ms bounds the
-/// handoff pause acknowledgement without changing flags on the shared writer.
 fn read_pty(
     mut reader: fs::File,
     parser: Arc<Mutex<PtyParser>>,
@@ -5555,7 +5165,6 @@ fn read_pty(
                 events: libc::POLLIN,
                 revents: 0,
             };
-            // SAFETY: ready is one initialized pollfd that lives through the call.
             let polled = unsafe { libc::poll(&mut ready, 1, 50) };
             if polled < 0 {
                 if std::io::Error::last_os_error().kind() == std::io::ErrorKind::Interrupted {
@@ -5572,8 +5181,6 @@ fn read_pty(
                 }
                 continue;
             }
-            // A pause may have arrived while poll was asleep; acknowledge it
-            // before consuming the readable byte stream.
             if !control.wait_if_paused() {
                 break;
             }
@@ -5650,14 +5257,10 @@ fn read_pty(
         }
     });
 }
-/// Track the cell movement that also moves graphics; terminal controls remain
-/// interpreted by vt100, and image state follows clear/reset/alternate buffers.
 fn graphics_text(parser: &mut PtyParser, text: &[u8]) {
     graphics_text_inner(parser, text, true)
 }
 
-/// Replay an incomplete terminal control sequence after restoring `Modes`.
-/// The mode parser has already consumed this suffix to rebuild its DCS state.
 fn graphics_text_resume(parser: &mut PtyParser, text: &[u8]) {
     graphics_text_inner(parser, text, false)
 }
@@ -5695,8 +5298,6 @@ fn graphics_text_inner(parser: &mut PtyParser, text: &[u8], feed_modes: bool) {
                 tail.remove(0);
             }
             if tail.ends_with(b"\x1b[?2026h") {
-                // `snapshot` reads callback-owned metadata. Put the state borrowed
-                // for byte-by-byte tracking back before freezing the complete frame.
                 parser.callbacks_mut().graphics = store;
                 parser.callbacks_mut().hyperlinks = hyperlinks;
                 let frame = snapshot(parser);
@@ -5753,16 +5354,10 @@ fn resize_parser(parser: &mut PtyParser, rows: u16, cols: u16) {
     callbacks.hyperlinks.resize(rows, cols);
 }
 
-/// Inspect cloned grids so capturing an editor's alternate screen cannot
-/// mutate its live parser or discard the shell beneath it.
 fn terminal_handoff(parser: &PtyParser) -> Result<(Vec<u8>, String)> {
     terminal_replay::terminal_handoff(parser)
 }
 
-/// Collect the pane's full scrollback plus visible screen as plain-text lines,
-/// oldest first. Walks the vt100 scrollback in screen-height windows from the
-/// top down; the caller restores the live scroll offset afterward. Pure over the
-/// parser so it can be unit-tested on a synthetic buffer.
 fn read_history(parser: &mut PtyParser) -> Vec<String> {
     let (rows, cols) = parser.screen().size();
     let (rows, cols) = (rows.get(), cols.get());
@@ -5773,7 +5368,6 @@ fn read_history(parser: &mut PtyParser) -> Vec<String> {
     let mut lines: Vec<String> = Vec::with_capacity(total);
     while lines.len() < total {
         let filled = lines.len();
-        // Offset so the window's top row is the next line we still need.
         parser
             .screen_mut()
             .set_scrollback(max.saturating_sub(filled));
@@ -5781,12 +5375,10 @@ fn read_history(parser: &mut PtyParser) -> Vec<String> {
         let window_top = max - offset;
         let before = lines.len();
         for (r, line) in parser.screen().rows(0, cols).enumerate() {
-            // Only append rows that continue the sequence (skip re-seen overlap).
             if window_top + r == lines.len() {
                 lines.push(line);
             }
         }
-        // Guard against a clamp that makes no forward progress.
         if lines.len() == before {
             break;
         }
@@ -5794,7 +5386,6 @@ fn read_history(parser: &mut PtyParser) -> Vec<String> {
     lines
 }
 
-/// Read the live grid without disturbing a user's local-history viewport.
 fn live_screen_contents(parser: &mut PtyParser) -> String {
     let offset = parser.screen().scrollback();
     parser.screen_mut().set_scrollback(0);
@@ -5803,8 +5394,6 @@ fn live_screen_contents(parser: &mut PtyParser) -> String {
     contents
 }
 
-/// Keep the newest complete UTF-8 suffix; terminal text never cuts a scalar in
-/// half when it is written to the private history record.
 fn utf8_tail(text: &str, limit: usize) -> String {
     if text.len() <= limit {
         return text.to_owned();
@@ -5815,8 +5404,6 @@ fn utf8_tail(text: &str, limit: usize) -> String {
     }
     text[start..].to_owned()
 }
-/// Build a wire `Screen` from the pane's terminal state: plain `contents` for
-/// copy mode plus one styled run list per visible row (#7).
 fn snapshot(parser: &PtyParser) -> Screen {
     let screen = parser.screen();
     let (cursor_row, cursor_col) = screen.cursor_position();
@@ -5846,8 +5433,6 @@ fn snapshot(parser: &PtyParser) -> Screen {
     }
 }
 
-/// A pane's synchronized output is atomic for clients, but never indefinitely:
-/// a malformed producer is released after one second while parsing continues.
 fn snapshot_for_client(parser: &mut PtyParser) -> Screen {
     if let Some((started, frame)) = parser.callbacks().sync_frozen.as_ref() {
         if started.elapsed() < Duration::from_secs(1) {
@@ -5858,7 +5443,6 @@ fn snapshot_for_client(parser: &mut PtyParser) -> Screen {
     snapshot(parser)
 }
 
-/// Rebuild recent text and the saved visible grid before the PTY reader starts.
 fn restore_screen(parser: &mut PtyParser, screen: &Screen, history: &str) {
     let (rows, cols) = parser.screen().size();
     let (rows, cols) = (rows.get(), cols.get());
@@ -5868,7 +5452,6 @@ fn restore_screen(parser: &mut PtyParser, screen: &Screen, history: &str) {
         return;
     }
     parser.process(b"\x1b[2J\x1b[H");
-    // Populate scrollback first, then redraw the formatted active frame.
     parser.process(history.replace('\n', "\r\n").as_bytes());
     parser.process(b"\x1b[H");
     for (row, runs) in screen.rows.iter().enumerate() {
@@ -5922,11 +5505,7 @@ fn append_sgr_color(out: &mut String, color: &CellColor, foreground: bool) {
     }
 }
 
-/// Coalesce one screen row into runs of identically styled cells. Empty cells
-/// become spaces so column positions survive the trip; a wide char is emitted
-/// once and its continuation cell skipped.
 fn screen_row(screen: &vt100::Screen, row: u16, cols: u16) -> Vec<Run> {
-    // Most rows are one or two styles wide; reserve small and grow rarely.
     let mut runs: Vec<Run> = Vec::with_capacity(4);
     let mut style: Option<(CellColor, CellColor, u8)> = None;
     let mut col = 0;
@@ -5960,7 +5539,6 @@ fn screen_row(screen: &vt100::Screen, row: u16, cols: u16) -> Vec<Run> {
         }
         col += if cell.is_wide() { 2 } else { 1 };
     }
-    // Trailing unstyled blanks cost bytes and draw nothing; trim them.
     if let Some(last) = runs.last_mut() {
         if last.fg == CellColor::Default && last.bg == CellColor::Default && last.attrs == 0 {
             last.text.truncate(last.text.trim_end_matches(' ').len());
@@ -6001,7 +5579,6 @@ fn cell_attrs(cell: &vt100::Cell) -> u8 {
 }
 fn pane_sizes(tree: &LayoutTree, width: u16, height: u16, output: &mut Vec<(PaneId, u16, u16)>) {
     match tree {
-        // The client draws a one-cell border on every side of each pane.
         LayoutTree::Leaf { pane } => output.push((
             *pane,
             width.saturating_sub(2).max(1),
@@ -6029,8 +5606,6 @@ fn pane_sizes(tree: &LayoutTree, width: u16, height: u16, output: &mut Vec<(Pane
     }
 }
 
-/// Maximum newline-delimited client request. This permits the largest encoded
-/// 8 MiB PNG plus protocol envelope without buffering an unbounded peer line.
 const MAX_CLIENT_LINE: usize = 16 * 1024 * 1024;
 
 async fn read_client_line<R: AsyncBufRead + Unpin>(
@@ -6092,8 +5667,6 @@ async fn finish_session(
     let _ = session.shutdown.send(());
     if upgraded {
         drain_client_handlers(clients).await;
-        // The replacement owns the PTYs and public sockets. Avoid master Drop
-        // (which writes EOT) and leave the replacement's paths untouched.
         std::process::exit(0);
     }
     session.images.clear();
@@ -6102,8 +5675,6 @@ async fn finish_session(
     drain_client_handlers(clients).await;
 }
 
-// Every tracked handler acknowledges delivery by completing its terminal write.
-// Bound stalled peers, but never race healthy clients against a fixed exit delay.
 async fn drain_client_handlers(clients: &mut JoinSet<()>) {
     if tokio::time::timeout(Duration::from_secs(5), async {
         while clients.join_next().await.is_some() {}
@@ -6127,7 +5698,6 @@ async fn serve_client(stream: UnixStream, session: Arc<Session>) -> Result<()> {
     let mut events = session.events.subscribe();
     let mut shutdown = session.shutdown.subscribe();
     let mut upgrading = session.upgrading.subscribe();
-    // Set by `Subscribe`: this connection then receives every session event.
     let mut subscribed = false;
     let mut subscription: Option<SubscriberGuard> = None;
     let mut process_timer = tokio::time::interval(Duration::from_secs(2));
@@ -6136,8 +5706,6 @@ async fn serve_client(stream: UnixStream, session: Arc<Session>) -> Result<()> {
     let mut initialized = false;
     let mut view = session.new_client_view()?;
     let mut clipboard_seen = session.clipboard_cursor();
-    // A fresh client only hears about transitions raised after it attached, so
-    // the spawn-time backlog never replays.
     let mut last_notify_seq = session.notify_high_water();
     loop {
         if session.upgraded.load(Ordering::Acquire) || session.closing.load(Ordering::Acquire) {
@@ -6153,8 +5721,6 @@ async fn serve_client(stream: UnixStream, session: Arc<Session>) -> Result<()> {
             line = read_client_line(&mut reader, &mut line_buffer) => {
                 let Some(line) = line? else { return Ok(()); };
                 let message = decode::<ClientMessage>(&line)?;
-                // A client whose protocol version differs cannot be served; tell
-                // it plainly and close so it fails fast instead of misbehaving.
                 if let ClientMessage::Hello { version, .. } = message {
                     if version != PROTOCOL_VERSION {
                         write_server(&mut writer, &ServerMessage::Error {
@@ -6165,10 +5731,7 @@ async fn serve_client(stream: UnixStream, session: Arc<Session>) -> Result<()> {
                         return Ok(());
                     }
                 }
-                // Read-only messages answer directly; they never touch state.
                 match message {
-                    // Version probe: answer and keep the connection open so a
-                    // caller can follow up on the same socket.
                     ClientMessage::Query(QueryKind::Version) => {
                         write_server(&mut writer, &ServerMessage::Version { version: PROTOCOL_VERSION }).await?;
                         continue;
@@ -6270,8 +5833,6 @@ async fn serve_client(stream: UnixStream, session: Arc<Session>) -> Result<()> {
                             Ok(()) => {
                                 session.upgraded.store(true, Ordering::Release);
                                 let _ = session.upgrading.send(());
-                                // The listener waits for live handlers to deliver their
-                                // terminal message before exiting; elapsed time is not an ack.
                                 let _ = session.shutdown.send(());
                                 let _ = write_server(&mut writer, &ServerMessage::Upgrading).await;
                                 return Ok(());
@@ -6283,8 +5844,6 @@ async fn serve_client(stream: UnixStream, session: Arc<Session>) -> Result<()> {
                         }
                     }
                     ClientMessage::Subscribe => {
-                        // Counted once per connection; the guard decrements it
-                        // however this loop exits.
                         if subscription.is_none() {
                             session.subscribers.fetch_add(1, Ordering::Relaxed);
                             subscription = Some(SubscriberGuard(Arc::clone(&session)));
@@ -6293,9 +5852,6 @@ async fn serve_client(stream: UnixStream, session: Arc<Session>) -> Result<()> {
                     }
                     _ => {}
                 }
-                // Observe pending copies under the old focus before applying a
-                // client focus change. Hidden writes must not become visible
-                // just because the input message wins the tick race.
                 if initialized {
                     if let Some(clipboard) = session.view_clipboard(&view, &mut clipboard_seen) {
                         write_server(&mut writer, &clipboard).await?;
@@ -6313,8 +5869,6 @@ async fn serve_client(stream: UnixStream, session: Arc<Session>) -> Result<()> {
                         initialized = true;
                         clipboard_seen = session.clipboard_cursor();
                         write_server(&mut writer, &ServerMessage::Welcome { session: session.session_name(), version: PROTOCOL_VERSION }).await?;
-                        // The first client attach sees `restored: true`; clear it
-                        // afterward so later snapshots (and `ls`) report normally.
                         write_server(&mut writer, &ServerMessage::Layout(session.snapshot_for_client(&view)?)).await?;
                         send_notifications(&mut writer, &session, &mut last_notify_seq, subscribed).await?;
                         session.clear_restored();
@@ -6334,10 +5888,6 @@ async fn serve_client(stream: UnixStream, session: Arc<Session>) -> Result<()> {
                     }
                     Err(error) => {
                         write_server(&mut writer, &ServerMessage::Error { message: error.to_string() }).await?;
-                        // A rejected interactive action (for example a dirty
-                        // worktree removal) must not strand the attached TUI.
-                        // One-shot callers still receive this Error as their
-                        // reply and terminate on their own.
                         continue;
                     }
                 }
@@ -6345,7 +5895,6 @@ async fn serve_client(stream: UnixStream, session: Arc<Session>) -> Result<()> {
             update = updates.recv() => match update {
                 Ok(()) | Err(broadcast::error::RecvError::Lagged(_)) => {
                     if !initialized { continue; }
-                    // PTY output can be bursty; one newest snapshot per frame is enough.
                     while updates.try_recv().is_ok() {}
                     let remaining = Duration::from_millis(16).saturating_sub(last_snapshot.elapsed());
                     if !remaining.is_zero() { tokio::time::sleep(remaining).await; }
@@ -6374,7 +5923,6 @@ async fn serve_client(stream: UnixStream, session: Arc<Session>) -> Result<()> {
                         write_server(&mut writer, &ServerMessage::Event(event)).await?;
                     }
                 }
-                // A slow subscriber just misses events; it never stalls the session.
                 Err(broadcast::error::RecvError::Lagged(_)) => {}
                 Err(broadcast::error::RecvError::Closed) => return Ok(()),
             },
@@ -6394,8 +5942,6 @@ async fn serve_client(stream: UnixStream, session: Arc<Session>) -> Result<()> {
         }
     }
 }
-/// Keeps `Session::subscribers` accurate: dropped when the connection ends,
-/// whichever way `serve_client` returns.
 struct SubscriberGuard(Arc<Session>);
 
 impl Drop for SubscriberGuard {
@@ -6404,23 +5950,17 @@ impl Drop for SubscriberGuard {
     }
 }
 
-/// How often the daemon refreshes state while someone is subscribed.
 const SUBSCRIBER_TICK: Duration = Duration::from_secs(2);
 
-/// Refresh the session snapshot on a timer while at least one connection is
-/// subscribed. Agent detection only runs inside `snapshot`, so without this a
-/// `kodade-cli events` stream with no attached TUI would never see a state
-/// change (#16).
 async fn subscriber_tick(session: Arc<Session>) {
     let mut timer = tokio::time::interval(SUBSCRIBER_TICK);
-    timer.tick().await; // The first tick completes immediately.
+    timer.tick().await;
     loop {
         timer.tick().await;
         tick_subscribers(&session);
     }
 }
 
-/// One tick of [`subscriber_tick`], split out so tests can drive it directly.
 fn tick_subscribers(session: &Session) {
     if session.subscribers.load(Ordering::Relaxed) > 0 {
         let _ = session.snapshot_stable();
@@ -6435,8 +5975,6 @@ async fn write_server(
     Ok(())
 }
 
-/// Flushes any notifications this client has not seen yet, always after a fresh
-/// snapshot so the client can resolve workspace/tab names from it.
 async fn send_notifications(
     writer: &mut tokio::net::unix::OwnedWriteHalf,
     session: &Arc<Session>,
@@ -6445,7 +5983,6 @@ async fn send_notifications(
 ) -> Result<()> {
     for notification in session.notifications_since(*last_seq) {
         *last_seq = (*last_seq).max(notification.seq);
-        // Subscribers already receive these as `Event::Notification`.
         if !subscribed {
             write_server(writer, &ServerMessage::Notification(notification)).await?;
         }
@@ -6573,8 +6110,6 @@ mod tests {
                 .map(|(_, _, data)| data),
             Some(&b"aGk=".to_vec())
         );
-        // OSC 52 queries invoke the separate paste callback and never replace
-        // the pending copy request.
         parser.process(b"\x1b]52;c;?\x07");
         assert_eq!(
             parser
@@ -6646,8 +6181,6 @@ mod tests {
             next_server_message(&mut lines).await,
             ServerMessage::Layout(_)
         ));
-        // This command executes inside the pane's actual PTY; the parser sees
-        // its OSC 52 output and the attached socket receives one copy request.
         writer
             .write_all(
                 &encode(&ClientMessage::Input {
@@ -6716,7 +6249,6 @@ mod tests {
                 &mut light,
             )
             .unwrap();
-        // A snapshot query does not publish the detached client's old palette.
         session
             .handle_view(ClientMessage::Query(QueryKind::Layout), &mut dark)
             .unwrap();
@@ -6729,8 +6261,6 @@ mod tests {
         assert!(panes
             .iter()
             .all(|pane| { color_reply(&session, pane.id) == b"\x1b]10;rgb:0101/0202/0303\x1b\\" }));
-        // A scripting connection has no renderer report; its pane mutation
-        // must leave the interactive view's known palette intact.
         let mut script = session.new_client_view().unwrap();
         session
             .handle_view(ClientMessage::NewTab, &mut script)
@@ -6904,8 +6434,6 @@ mod tests {
                 ServerMessage::Layout(_)
             ));
         }
-        // The same session is attached twice, but each connection selects a
-        // different pane. This guards against a session-global clipboard read.
         for (writer, pane) in [(&mut a_writer, first), (&mut b_writer, second)] {
             writer
                 .write_all(&encode(&ClientMessage::FocusPaneId { id: pane }).unwrap())
@@ -7067,8 +6595,6 @@ mod tests {
             false,
         );
 
-        // The placeholder is on screen row 3/column 9, but its source cell
-        // is row 1/column 2. Feed every UTF-8 byte through the real PTY path.
         let text = "\x1b[3;9H\x1b[38;2;0;0;7;58;2;0;0;3m\u{10eeee}\u{030d}\u{030e}\u{030d}\x1b[0m";
         for chunk in text.as_bytes().chunks(1) {
             graphics_text(&mut parser, chunk);
@@ -7466,7 +6992,6 @@ mod tests {
     }
     #[test]
     fn read_history_recovers_full_scrollback() {
-        // A 24-row screen with plenty of scrollback fed 3000 numbered lines.
         let mut parser = pty_parser(24, 20, 10_000, PtyCallbacks::default());
         for n in 1..=3000 {
             parser.process(format!("{n}\r\n").as_bytes());
@@ -7477,15 +7002,11 @@ mod tests {
             .filter(|line| !line.is_empty())
             .map(String::as_str)
             .collect();
-        // Every line survives in order, oldest first, none dropped.
         assert_eq!(numbers.len(), 3000);
         assert_eq!(numbers.first(), Some(&"1"));
         assert_eq!(numbers.last(), Some(&"3000"));
-        // A mid-history line is present at its expected position.
         assert_eq!(numbers[1499], "1500");
     }
-    /// Paint an 80x24-style sample with the escape sequences a colored `ls`,
-    /// a prompt, and a 256/RGB-color TUI would emit.
     fn mixed_sample(rows: u16, cols: u16) -> PtyParser {
         let mut parser = pty_parser(rows, cols, 100, PtyCallbacks::default());
         for row in 0..rows {
@@ -7497,8 +7018,6 @@ mod tests {
                 }
                 _ => format!("\x1b[38;2;120;200;80mrgb {row}\x1b[0m \x1b[7minverse\x1b[0m done"),
             };
-            // Repeat each pattern so the row is styled edge to edge (worst case
-            // for run counts), then let vt100 clip at the right margin.
             for _ in 0..cols.div_ceil(40) {
                 parser.process(line.as_bytes());
             }
@@ -7521,7 +7040,6 @@ mod tests {
         assert_eq!(runs[1].attrs, ATTR_BOLD);
         assert_eq!(runs[2].text, "plain");
         assert_eq!(runs[2].fg, CellColor::Default);
-        // Trailing unstyled blanks are trimmed, and the cursor rides along.
         assert!(screen.cursor_visible);
         assert_eq!(screen.rows[1], Vec::<Run>::new());
     }
@@ -7533,7 +7051,6 @@ mod tests {
         let screen = snapshot(&parser);
         let text: String = screen.rows[0].iter().map(|run| run.text.as_str()).collect();
         assert_eq!(text, "宽x");
-        // Column 1 is the wide continuation cell, so `x` sits at column 2.
         assert_eq!(screen.cursor_col, 3);
     }
 
@@ -7613,8 +7130,6 @@ mod tests {
     #[test]
     fn pane_synchronized_output_control_is_not_replayed_to_the_host() {
         let mut parser = pty_parser(2, 20, 100, PtyCallbacks::default());
-        // Pane output is parsed into the daemon-owned screen. Even an app that
-        // forgets the DECRST terminator cannot leave the attached host waiting.
         graphics_text(&mut parser, b"\x1b[?2026hstill-visible");
         let screen = snapshot(&parser);
         assert_eq!(screen.contents.trim(), "still-visible");
@@ -7673,7 +7188,6 @@ mod tests {
 
     #[test]
     fn styled_snapshots_stay_within_size_budgets() {
-        // proto::encode is the same serde_json path the socket uses.
         let small = encode(&snapshot(&mixed_sample(24, 80)))
             .expect("snapshot serializes")
             .len();
@@ -7717,7 +7231,6 @@ mod tests {
     fn state_since_resets_only_on_change() {
         let start = Instant::now();
         let later = start + Duration::from_secs(5);
-        // Same state: the original start time is retained (age keeps growing).
         assert_eq!(
             state_since_after(
                 Some(AgentStateKind::Working),
@@ -7727,7 +7240,6 @@ mod tests {
             ),
             start
         );
-        // Changed state: the clock restarts at `now`.
         assert_eq!(
             state_since_after(
                 Some(AgentStateKind::Working),
@@ -7737,7 +7249,6 @@ mod tests {
             ),
             later
         );
-        // First observation restarts as well.
         assert_eq!(
             state_since_after(None, AgentStateKind::Idle, start, later),
             later
@@ -7828,8 +7339,6 @@ mod tests {
     #[tokio::test]
     async fn pane_snapshot_keeps_history_anchored_while_output_arrives() {
         let (updates, _) = broadcast::channel(1);
-        // A quiet command avoids the user's interactive login-shell prompt
-        // racing the synthetic terminal output below.
         let mut pane = Pane::spawn(
             PaneId(1),
             "test",
@@ -7846,8 +7355,6 @@ mod tests {
             HashMap::new(),
         )
         .expect("test pane");
-        // The reader keeps the original parser, so shell profile output cannot
-        // race the synthetic parser this regression test controls.
         pane.parser = Arc::new(Mutex::new(pty_parser(2, 20, 100, PtyCallbacks::default())));
         {
             let mut parser = pane.parser.lock().expect("parser lock");
@@ -7965,8 +7472,6 @@ mod tests {
         let control = Arc::new(ReaderControl::new());
         let reader = Arc::clone(&control);
         let worker = std::thread::spawn(move || reader.wait_if_paused());
-        // The first worker call can return before pause is requested. Exercise
-        // the blocked state deterministically with a second waiting thread.
         let _ = worker.join();
         let reader = Arc::clone(&control);
         let worker = std::thread::spawn(move || {
@@ -8029,8 +7534,6 @@ mod tests {
                 &mut parser,
                 b"\x1b]8;;https://handoff.test\x1b\\link\x1b]8;;\x1b\\\x1b[38;5;42m",
             );
-            // Preserve independent keyboard stacks plus a CSI that ends after
-            // the reader pause. The target must complete it exactly once.
             graphics_text(
                 &mut parser,
                 b"\x1b[>3u\x1b[?1049h\x1b[>1u\x1b[?1049l\x1b[>4\x11;2",
@@ -8057,8 +7560,6 @@ mod tests {
         assert!(imported.snapshot().0.contents.contains("before-handoff"));
         assert_eq!(imported.agent_generation.load(Ordering::Relaxed), 9);
         assert_eq!(imported.activity_revision.load(Ordering::Relaxed), 4);
-        // The query was parsed before transfer. The target sends that queued
-        // reply once before it starts consuming post-handoff PTY output.
         imported.flush_terminal_replies();
         assert!(imported
             .parser
@@ -8143,8 +7644,6 @@ mod tests {
             Pane::import_handoff(runtime, duplicate, updates, Arc::new(AtomicU64::new(0)))
         }
         .unwrap();
-        // Retain the original master and wait handle: closing the imported
-        // master alone cannot end this process, so this proves explicit cleanup.
         source.reader.shutdown();
         let mut child = source.child.lock().unwrap().take().unwrap();
         imported.adopted_child_owned.store(true, Ordering::Release);
@@ -8292,7 +7791,6 @@ mod tests {
         assert_eq!(state.workspaces[1].tabs[0].focused, PaneId(6));
         assert!(!focus_pane_id(&mut state, PaneId(99)));
     }
-    /// One workspace, one tab, two panes split side by side.
     fn split_state() -> SessionState {
         SessionState {
             active_workspace: WorkspaceId(1),
@@ -8330,13 +7828,10 @@ mod tests {
         assert!(break_pane(&mut state).is_some());
         let workspace = &state.workspaces[0];
         assert_eq!(workspace.tabs.len(), 2);
-        // Source tab keeps the remaining pane and focus lands on it.
         assert_eq!(workspace.tabs[0].tree, LayoutTree::Leaf { pane: PaneId(3) });
         assert_eq!(workspace.tabs[0].focused, PaneId(3));
-        // New tab holds the broken-out pane and becomes active.
         assert_eq!(workspace.tabs[1].tree, LayoutTree::Leaf { pane: PaneId(4) });
         assert_eq!(workspace.active_tab, workspace.tabs[1].id);
-        // A single-pane tab has nothing to break out.
         assert!(break_pane(&mut state).is_none());
     }
 
@@ -8353,13 +7848,11 @@ mod tests {
         });
         assert!(move_tab(workspace, 1));
         assert_eq!(workspace.tabs[1].id, TabId(2));
-        // Already at the end: clamped, so nothing moves.
         assert!(!move_tab(workspace, 1));
         assert!(move_tab(workspace, -1));
         assert_eq!(workspace.tabs[0].id, TabId(2));
     }
 
-    /// A persisted 2-workspace / 3-tab / 4-pane layout with `/tmp` and `/` cwds.
     fn restore_fixture() -> persist::SessionFile {
         persist::SessionFile {
             version: 1,
@@ -8448,16 +7941,13 @@ mod tests {
     async fn restore_rebuilds_names_trees_and_cwds() {
         let session = Session::restore(restore_fixture(), false).expect("restore");
         let state = session.state.lock().expect("state lock");
-        // Workspaces and tabs come back by name, in order.
         assert_eq!(state.workspaces.len(), 2);
         assert_eq!(state.workspaces[0].name, "one");
         assert_eq!(state.workspaces[1].name, "two");
         assert_eq!(state.workspaces[0].root, Some(PathBuf::from("/tmp")));
         assert_eq!(state.workspaces[0].tabs.len(), 2);
         assert_eq!(state.workspaces[0].tabs[0].name, "agents");
-        // Zoom survives the round-trip.
         assert!(state.workspaces[0].tabs[1].zoomed);
-        // Tree shapes are preserved: a split of two leaves, then single leaves.
         assert!(matches!(
             state.workspaces[0].tabs[0].tree,
             LayoutTree::Split { .. }
@@ -8466,9 +7956,7 @@ mod tests {
             state.workspaces[0].tabs[1].tree,
             LayoutTree::Leaf { .. }
         ));
-        // The active workspace resolves to the saved id (11 -> "two").
         assert_eq!(state.active_workspace, state.workspaces[1].id);
-        // Ids are re-allocated (never the stale 30/31/32/33) and next_id covers them.
         let mut leaves = Vec::new();
         for workspace in &state.workspaces {
             for tab in &workspace.tabs {
@@ -8480,7 +7968,6 @@ mod tests {
         drop(state);
         assert_eq!(session.panes.lock().expect("pane lock").len(), 4);
         assert!(session.restored.load(Ordering::Relaxed));
-        // cwds round-trip: panes were spawned in /tmp and /, captured via spawn_cwd.
         let rebuilt = session.build_file();
         let cwds: Vec<_> = rebuilt
             .workspaces
@@ -8518,8 +8005,6 @@ mod tests {
             resume_command(&agent("two"), true, &mut resumed),
             Some(vec!["codex".into(), "resume".into(), "two".into()])
         );
-        // A duplicate or foreign native reference deliberately becomes a shell,
-        // never the ambiguous old manifest `resume --last` command.
         assert_eq!(resume_command(&agent("one"), true, &mut resumed), None);
         let invalid = persist::PaneFile {
             id: 4,
@@ -8715,18 +8200,13 @@ mod tests {
     #[test]
     fn should_notify_only_on_transitions_into_alert_states() {
         use AgentStateKind::*;
-        // The initial detection at spawn (last is None) never notifies.
         assert!(!should_notify(None, Blocked, true));
         assert!(!should_notify(None, Done, true));
-        // Genuine transitions into blocked/done for a known agent notify.
         assert!(should_notify(Some(Working), Blocked, true));
         assert!(should_notify(Some(Idle), Done, true));
         assert!(should_notify(Some(Done), Blocked, true));
-        // An unknown agent never notifies, however it transitions.
         assert!(!should_notify(Some(Working), Blocked, false));
-        // Staying in the same state does not re-notify.
         assert!(!should_notify(Some(Blocked), Blocked, true));
-        // Transitions into non-alert states never notify.
         assert!(!should_notify(Some(Blocked), Idle, true));
         assert!(!should_notify(Some(Done), Working, true));
     }
@@ -8775,7 +8255,6 @@ mod tests {
                 .expect("stable client view");
             (file, view)
         });
-        // The reader cannot complete while the alternate selection is staged.
         std::thread::sleep(Duration::from_millis(20));
         assert!(!reader.is_finished());
         release_tx.send(()).expect("release");
@@ -8958,7 +8437,6 @@ mod tests {
         })
         .await;
         assert!(!path.exists(), "listener path stays closed while draining");
-        // Pending background publishers cannot recreate a deliberately killed session.
         assert!(session.save().is_err());
         session.save_history().unwrap();
         if let Some(state_path) = persist::session_file_path(&session.session_name()) {
@@ -9005,7 +8483,6 @@ mod tests {
 
         let session = Arc::new(Session::spawn(80, 24, "upgrade-notice".into()).unwrap());
         let (server, mut client) = UnixStream::pair().unwrap();
-        // Keep the terminal write pending until the client explicitly reads.
         let queued = fill_client_send_queue(&server).await;
         let mut clients = JoinSet::new();
         let serving = Arc::clone(&session);
@@ -9019,8 +8496,6 @@ mod tests {
         })
         .await
         .unwrap();
-        // Model shutdown winning the select before the upgrade broadcast is
-        // consumed. The committed epoch must still produce Upgrading, not Shutdown.
         session.upgraded.store(true, Ordering::Release);
         session.shutdown.send(()).unwrap();
         let draining = drain_client_handlers(&mut clients);
@@ -9047,8 +8522,6 @@ mod tests {
             .unwrap();
     }
 
-    // Wait for actual child output, with enough evidence to distinguish startup,
-    // process exit, and dispatch failures. Polling observes a condition, never retries input.
     async fn wait_for_fixture_text(session: &Session, id: PaneId, expected: &str) {
         let deadline = Instant::now() + Duration::from_secs(2);
         loop {
@@ -9117,7 +8590,6 @@ mod tests {
         let first_pane = first.panes[0].id;
         assert_eq!(b_first.active_tab, first_tab);
 
-        // Client A creates and selects a tab. Client B keeps the original tab.
         a_writer
             .write_all(&encode(&ClientMessage::NewTab).unwrap())
             .await
@@ -9133,9 +8605,6 @@ mod tests {
             next_layout_matching(&mut b, |layout| layout.active_tab == first_tab).await;
         assert_eq!(b_still_first.active_tab, first_tab);
 
-        // Keep the socket-created identities/layouts, but replace interactive login
-        // shells with quiet recorders. Readiness follows termios setup; terminal
-        // echo cannot satisfy the routing assertions.
         let second_pane = a_second.panes[0].id;
         for id in [first_pane, second_pane] {
             session.new_pane_with_id(
@@ -9171,8 +8640,6 @@ mod tests {
         assert!(!first_text.contains("VIEW_A"));
         assert!(!second_text.contains("VIEW_B"));
 
-        // Scrollback belongs to B's view. Seed real terminal history directly,
-        // then verify B sees it while A remains on its own tab.
         let pane = session
             .panes
             .lock()
@@ -9213,8 +8680,6 @@ mod tests {
             next_layout_matching(&mut a, |layout| layout.active_tab == second_tab).await;
         assert_eq!(a_still_second.active_tab, second_tab);
 
-        // A's selection mutation takes physical size ownership; B's read-only
-        // query did not resize it back to 60x20.
         a_writer
             .write_all(
                 &encode(&ClientMessage::FocusPaneId {
@@ -9236,7 +8701,6 @@ mod tests {
         .await
         .expect("A's dispatched focus takes geometry ownership");
         drop(a_writer);
-        // Disconnecting A leaves B and the panes alive.
         b_writer
             .write_all(&encode(&ClientMessage::Query(QueryKind::Layout)).unwrap())
             .await
@@ -9309,7 +8773,6 @@ mod tests {
     async fn set_workspace_color_validates_and_clears() {
         let session = Session::spawn(80, 24, "color".into()).expect("spawn session");
         let id = session.snapshot().expect("snapshot").workspaces[0].id;
-        // Bad values are rejected without mutating the workspace.
         assert!(session
             .handle(ClientMessage::SetWorkspaceColor {
                 id,
@@ -9323,7 +8786,6 @@ mod tests {
             })
             .is_err());
         assert_eq!(session.snapshot().unwrap().workspaces[0].color, None);
-        // A valid `#rrggbb` sticks and `None` clears it again.
         session
             .handle(ClientMessage::SetWorkspaceColor {
                 id,
@@ -9362,7 +8824,6 @@ mod tests {
         let first = session.pane_snapshot(pane_id).expect("recognized pane");
         assert_eq!(first.agent.as_deref(), Some("Fake Agent"));
 
-        // Same pane id but a new foreground shell invalidates the old guard.
         pane.process.lock().unwrap().name = Some("sh".into());
         assert!(session
             .prompt_agent(
@@ -9433,7 +8894,6 @@ mod tests {
         let acknowledged = session
             .save_with(|_, file| {
                 assert_eq!(file.name, "generation-test");
-                // Simulate a newer generation becoming visible during publication.
                 session.layout_generation.store(8, Ordering::Relaxed);
                 Ok(())
             })
@@ -9469,7 +8929,6 @@ mod tests {
         let session = Arc::new(Session::spawn(80, 24, unique.clone()).expect("spawn session"));
 
         let pane = session.snapshot().unwrap().panes[0].id;
-        // Start before renaming so the live child retains its original routing env.
         session
             .new_pane_with_id(
                 pane,
@@ -9549,7 +9008,6 @@ mod tests {
         let _ = fs::remove_file(&socket);
         let listener = UnixListener::bind(&socket).expect("bind test socket");
         let session = Arc::new(Session::spawn(80, 24, "notify".into()).expect("spawn session"));
-        // Accept loop: serve every client that connects, just like `run`.
         let accept = {
             let session = Arc::clone(&session);
             tokio::spawn(async move {
@@ -9562,9 +9020,6 @@ mod tests {
             })
         };
 
-        // Attached client: Hello, then read Welcome + the first Layout, which
-        // settles the pane's baseline state (idle) so the later report is a
-        // genuine transition.
         let (reader, mut writer) = UnixStream::connect(&socket)
             .await
             .expect("connect client")
@@ -9590,7 +9045,6 @@ mod tests {
             other => panic!("expected first layout, got {other:?}"),
         };
 
-        // A second connection reports the pane blocked, as an agent hook would.
         let (_r, mut reporter) = UnixStream::connect(&socket)
             .await
             .expect("connect reporter")
@@ -9608,7 +9062,6 @@ mod tests {
             .await
             .expect("report blocked");
 
-        // The attached client must see a Notification within a second.
         let notification = tokio::time::timeout(Duration::from_secs(1), async {
             loop {
                 if let ServerMessage::Notification(notification) =
@@ -9649,7 +9102,6 @@ mod tests {
             })
         };
 
-        // A Hello carrying the wrong version gets an Error and the socket closes.
         let (reader, mut writer) = UnixStream::connect(&socket)
             .await
             .expect("connect client")
@@ -9673,10 +9125,8 @@ mod tests {
             }
             other => panic!("expected an error, got {other:?}"),
         }
-        // The daemon closed the connection after the mismatch.
         assert!(lines.next_line().await.expect("read").is_none());
 
-        // A fresh connection can probe the version cheaply.
         let (reader, mut writer) = UnixStream::connect(&socket)
             .await
             .expect("connect probe")
@@ -9718,7 +9168,6 @@ mod tests {
             })
         };
 
-        // Subscriber: the reply snapshot also settles the pane's baseline state.
         let (reader, mut writer) = UnixStream::connect(&socket)
             .await
             .expect("connect subscriber")
@@ -9733,7 +9182,6 @@ mod tests {
             other => panic!("expected the subscribe reply layout, got {other:?}"),
         };
 
-        // A hook-style connection reports the pane blocked.
         let (_r, mut reporter) = UnixStream::connect(&socket)
             .await
             .expect("connect reporter")
@@ -9785,7 +9233,6 @@ mod tests {
         };
         assert_eq!(before.len(), 2);
 
-        // Re-applying the same file is a no-op for live panes.
         session
             .handle(ClientMessage::ApplyLayout(exported.clone()))
             .expect("apply the exported layout");
@@ -9797,7 +9244,6 @@ mod tests {
         };
         assert_eq!(before, after);
 
-        // Dropping a pane from the file closes it and rebuilds the tree.
         let mut trimmed = exported;
         let tab = &mut trimmed.workspaces[0].tabs[0];
         let keep = before[0];
@@ -9818,8 +9264,6 @@ mod tests {
     }
     #[tokio::test]
     async fn moving_a_workspaces_last_pane_leaves_it_a_working_tab() {
-        // Regression: the move used to remove the source workspace's only tab,
-        // after which any `active_tab` lookup panicked and poisoned the lock.
         let session = Session::spawn(80, 24, "move".into()).expect("spawn session");
         session
             .handle(ClientMessage::NewWorkspace {
@@ -9851,13 +9295,11 @@ mod tests {
                 source.tabs.iter().any(|tab| tab.id == source.active_tab),
                 "active tab still resolves"
             );
-            // The moved pane now lives in the target workspace's tab.
             assert!(layout::contains(
                 &state.workspaces[1].tabs[0].tree,
                 moved_pane
             ));
         }
-        // Both of these used to panic on `active tab exists`.
         session
             .handle(ClientMessage::SelectWorkspace {
                 id: first_workspace,
@@ -10222,7 +9664,6 @@ mod tests {
             let state = session.state.lock().expect("state lock");
             state.workspaces[0].tabs[0].focused
         };
-        // A second tab takes over, leaving the first pane in the background.
         session.handle(ClientMessage::NewTab).expect("new tab");
         let accept = {
             let session = Arc::clone(&session);
@@ -10241,8 +9682,6 @@ mod tests {
             .into_split();
         let mut lines = BufReader::new(reader).lines();
 
-        // The layout only carries the active tab, which is why `agent wait`
-        // polls `Query(Pane)` instead.
         writer
             .write_all(&encode(&ClientMessage::Query(QueryKind::Layout)).unwrap())
             .await
@@ -10263,7 +9702,6 @@ mod tests {
             other => panic!("expected the background pane, got {other:?}"),
         }
 
-        // An unknown pane is a clean error, not a hang.
         writer
             .write_all(&encode(&ClientMessage::Query(QueryKind::Pane(PaneId(9999)))).unwrap())
             .await
@@ -10298,7 +9736,6 @@ mod tests {
                 }
             })
         };
-        // A bare `kodade-cli events` subscriber: no Hello, no TUI anywhere.
         let (reader, mut writer) = UnixStream::connect(&socket)
             .await
             .expect("connect subscriber")
@@ -10312,7 +9749,6 @@ mod tests {
             ServerMessage::Layout(layout) => layout.panes[0].id,
             other => panic!("expected the subscribe reply layout, got {other:?}"),
         };
-        // The daemon counts the subscription, which is what arms the tick.
         tokio::time::timeout(Duration::from_secs(2), async {
             while session.subscribers.load(Ordering::Relaxed) == 0 {
                 tokio::time::sleep(Duration::from_millis(10)).await;
@@ -10321,8 +9757,6 @@ mod tests {
         .await
         .expect("subscription is counted");
 
-        // Report the state directly on the session: no connection sends a
-        // message, so nothing but the tick can run detection.
         session
             .handle(ClientMessage::AgentState {
                 pane,

@@ -1,9 +1,3 @@
-//! Opt-in, bounded private cold-restart terminal replay.
-//!
-//! The public interface is intentionally small: callers provide the layout
-//! fingerprint and pane screens, and this module owns validation, limits and
-//! atomic on-disk publication. It never writes unless the caller opted in.
-
 use std::{
     fs,
     io::Read,
@@ -25,8 +19,6 @@ const MAX_DIMENSION: usize = 512;
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct HistoryFile {
     version: u32,
-    /// A complete layout identity prevents replay against a copied/stale layout
-    /// where fresh panes happen to receive the same numeric ids.
     session: SessionFile,
     panes: Vec<PaneHistory>,
 }
@@ -93,8 +85,6 @@ pub fn write(path: &Path, session: SessionFile, panes: Vec<PaneHistory>) -> Resu
         if !valid_screen(&pane.screen) {
             continue;
         }
-        // Preserve the active screen and as much recent text as its record
-        // budget allows. A long scrollback must not discard a normal screen.
         pane.text = crate::utf8_tail(&pane.text, MAX_PANE_TEXT);
         let mut encoded = serde_json::to_vec(&pane)?;
         while encoded.len() > MAX_PANE_BYTES && !pane.text.is_empty() {
@@ -141,8 +131,6 @@ fn valid_screen(screen: &Screen) -> bool {
     dimensions(screen).is_some()
 }
 
-/// Saved frames include trailing blank cells, so their row widths recover the
-/// original terminal size before a newly attached client resizes the PTY.
 pub fn dimensions(screen: &Screen) -> Option<(u16, u16)> {
     let mut cols = usize::from(screen.cursor_col) + 1;
     let rows = screen.rows.len().max(usize::from(screen.cursor_row) + 1);
@@ -166,8 +154,6 @@ fn history_pane_ids(session: &SessionFile) -> std::collections::HashSet<u64> {
         .collect()
 }
 
-/// Open the target once, reject non-regular inputs, then cap the actual bytes
-/// read. Metadata before a fresh open is not a safe size or type authority.
 fn read_unchecked(path: &Path) -> Result<Option<HistoryFile>> {
     let mut options = fs::OpenOptions::new();
     options.read(true);

@@ -23,26 +23,18 @@ use crate::{
     selection::Selection,
 };
 
-/// Longest a single tab name is shown before ellipsis; the whole bar then
-/// scrolls horizontally to keep the active tab visible.
 const MAX_TAB_NAME: usize = 24;
 
 pub const TAB_PREFIX: &str = " Ködade · ";
 
-/// Which of the three sidebar shapes is showing (#19). `prefix b` cycles
-/// full → compact → hidden → full.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SidebarMode {
-    /// The full list of workspaces, tabs, panes, and the agents panel.
     Full,
-    /// A 3-column rail of workspace state dots.
     Compact,
-    /// A 1-column gutter (as in v0.1).
     Hidden,
 }
 
 impl SidebarMode {
-    /// `prefix b` cycle: full → compact → hidden → full.
     pub fn next(self) -> Self {
         match self {
             Self::Full => Self::Compact,
@@ -55,15 +47,12 @@ impl SidebarMode {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum SidebarTarget {
     Endpoint(EndpointId),
-    /// A daemon-local target qualified by the endpoint that owns its ids.
     Scoped(EndpointId, Box<SidebarTarget>),
     Workspace(WorkspaceId),
     Tab(TabId),
     Pane(PaneId),
 }
 
-/// What a sidebar row represents. Headings carry no target so hit-testing and
-/// navigate skip them naturally (#19, replaces `SIDEBAR_HEADER_ROWS`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SidebarKind {
     Heading,
@@ -77,18 +66,13 @@ pub enum SidebarKind {
 #[derive(Debug, Clone, PartialEq)]
 pub struct SidebarRow {
     pub kind: SidebarKind,
-    /// `None` for heading rows, which are neither clickable nor navigable.
     pub target: Option<SidebarTarget>,
     pub label: String,
     pub state: AgentStateKind,
-    /// Rows under a non-active expanded workspace draw dimmer (#19).
     pub dim: bool,
-    /// Swatch color for a workspace row (explicit or auto-hashed).
     pub color: Option<Color>,
 }
 
-/// The sidebar's two stacked sections: the scrolling workspaces list and the
-/// agents panel below it. Concatenated, they form the flat navigate list.
 #[derive(Debug, Clone, PartialEq)]
 pub struct SidebarModel {
     pub workspaces: Vec<SidebarRow>,
@@ -96,12 +80,10 @@ pub struct SidebarModel {
 }
 
 impl SidebarModel {
-    /// Flat rows (workspaces then agents), the index space navigate/click use.
     pub fn flat(&self) -> Vec<&SidebarRow> {
         self.workspaces.iter().chain(self.agents.iter()).collect()
     }
 
-    /// Owned clones of the flat rows, for callers that need to index by value.
     pub fn into_flat(self) -> Vec<SidebarRow> {
         let mut rows = self.workspaces;
         rows.extend(self.agents);
@@ -109,56 +91,34 @@ impl SidebarModel {
     }
 }
 
-/// Per-frame UI state that is not part of the daemon layout snapshot.
 pub struct Ui<'a> {
     pub compact: bool,
     pub sidebar_mode: SidebarMode,
-    /// Effective sidebar width for the current mode + config.
     pub sidebar_width: u16,
-    /// Workspaces the user has collapsed in the sidebar list (#19).
     pub collapsed: &'a HashSet<WorkspaceId>,
-    /// Whether the agents panel is enabled in config (#19).
     pub agents_panel: bool,
     pub prefix: bool,
     pub rename: bool,
-    /// The `prefix W` name/path prompt shares the rename text buffer.
     pub new_workspace: bool,
-    /// The `prefix G` worktree branch prompt, also sharing the text buffer (#22).
     pub worktree_new: bool,
     pub name: &'a str,
     pub navigate: Option<usize>,
     pub copy: Option<&'a CopyMode>,
     pub menu: Option<&'a Menu>,
-    /// Persistent resize mode (#14).
     pub resize: bool,
-    /// Pending yes/no prompt text (#14).
     pub confirm: Option<&'a str>,
-    /// Settings menu (#20); the help overlay and pickers reuse the same widget.
     pub settings: Option<&'a Overlay>,
-    /// Status-bar note text and the color it is drawn in (#10 toasts use the
-    /// agent-state color; ordinary notes use `done`).
     pub note: Option<(&'a str, Color)>,
-    /// Real session name for the status bar left segment (#11).
     pub session: &'a str,
-    /// Right-side status widgets to draw, in order (#11).
     pub status_right: &'a [StatusWidget],
-    /// `prefix q` flash: draw big pane ids over each pane (#11).
     pub flash: bool,
-    /// Show the `prefix b · sidebar` hint in the status bar (#24 gutter hint).
     pub sidebar_hint: bool,
-    /// Live mouse selection, highlighted in its own pane (#12).
     pub selection: Option<&'a Selection>,
-    /// Prefix-mode chord hint, generated from the live bindings (#6).
     pub prefix_hint: &'a str,
-    /// First-attach `ctrl+b ? for help` hint, shown until help is opened (#6).
     pub first_attach_hint: Option<&'a str>,
-    /// Help overlay (`prefix ?`), drawn over everything else (#6).
     pub help: Option<&'a Overlay>,
-    /// Workspace / goto picker (`prefix w` / `prefix g`), drawn like help (#17).
     pub picker: Option<&'a crate::picker::Picker>,
-    /// Mutually-exclusive command center, attention inbox, or welcome overlay.
     pub center: Option<&'a Overlay>,
-    /// Client-side endpoint rows, retained even while a remote is offline.
     pub machines: &'a [(EndpointId, String, String, bool)],
     pub endpoint_layouts: &'a [(EndpointId, String, String, LayoutSnapshot)],
     pub endpoint_collapsed: &'a BTreeMap<EndpointId, HashSet<WorkspaceId>>,
@@ -261,15 +221,11 @@ pub fn render(frame: &mut Frame, layout: &LayoutSnapshot, ui: &Ui, theme: &Theme
     for pane in &layout.panes {
         if let Some(rect) = rects.get(&pane.id) {
             let block = pane_block(pane, *rect, theme);
-            // The copy-mode pane draws its own plain-text scrollback viewport
-            // (selection + search highlighted); every other pane draws the
-            // styled live screen (#7) with any live mouse selection (#12).
             if let Some(cm) = copy.filter(|copy| copy.pane == pane.id) {
                 let inner = block.inner(*rect);
                 frame.render_widget(block, *rect);
                 render_copy(frame, cm, inner, theme);
             } else {
-                // A mouse selection highlights only in the pane it started in.
                 let selection = selection.filter(|selection| selection.pane == pane.id);
                 frame.render_widget(
                     Paragraph::new(pane_lines(&pane.screen, theme, selection))
@@ -277,7 +233,6 @@ pub fn render(frame: &mut Frame, layout: &LayoutSnapshot, ui: &Ui, theme: &Theme
                         .block(block),
                     *rect,
                 );
-                // The block cursor only makes sense on the live focused pane.
                 if !crate::graphics::supported()
                     && !pane.screen.graphics.is_empty()
                     && rect.width > 2
@@ -295,7 +250,6 @@ pub fn render(frame: &mut Frame, layout: &LayoutSnapshot, ui: &Ui, theme: &Theme
             }
         }
     }
-    // `prefix q` overlay: big pane ids centered in each pane for a beat.
     if flash {
         for pane in &layout.panes {
             if let Some(rect) = rects.get(&pane.id) {
@@ -303,7 +257,6 @@ pub fn render(frame: &mut Frame, layout: &LayoutSnapshot, ui: &Ui, theme: &Theme
             }
         }
     }
-    // Left status: a mode hint overrides, else session · workspace · tab.
     let left = if let Some(confirm) = confirm {
         format!(" {confirm}")
     } else if rename {
@@ -316,7 +269,6 @@ pub fn render(frame: &mut Frame, layout: &LayoutSnapshot, ui: &Ui, theme: &Theme
         format!(" worktree branch: {name}")
     } else if let Some(cm) = copy {
         if let Some(prompt) = &cm.prompt {
-            // Live search entry: echo the sigil and the query being typed.
             let sigil = if prompt.forward { '/' } else { '?' };
             format!(" {sigil}{}", prompt.input)
         } else {
@@ -327,8 +279,6 @@ pub fn render(frame: &mut Frame, layout: &LayoutSnapshot, ui: &Ui, theme: &Theme
             )
         }
     } else if let Some(index) = navigate {
-        // Show the selected row's full (un-truncated) label so a clipped
-        // sidebar row is still legible (#19).
         let model = sidebar_rows(layout, collapsed, agents_panel);
         match model.flat().get(index).map(|row| row.label.trim()) {
             Some(label) if !label.is_empty() => {
@@ -337,7 +287,6 @@ pub fn render(frame: &mut Frame, layout: &LayoutSnapshot, ui: &Ui, theme: &Theme
             _ => " navigate · j/k move · enter activate · * expand · esc exit".into(),
         }
     } else if prefix {
-        // Generated from the live bindings so remaps show through (#6).
         format!(" prefix: {prefix_hint} · ? help")
     } else {
         let tab = active_tab_name(layout);
@@ -346,7 +295,6 @@ pub fn render(frame: &mut Frame, layout: &LayoutSnapshot, ui: &Ui, theme: &Theme
         } else {
             format!("{session} · {workspace} · {tab}")
         };
-        // First-attach nudge toward the help overlay, cleared once it is opened.
         match first_attach_hint {
             Some(hint) => format!(" {hint} · {core}"),
             None => format!(" {core}"),
@@ -356,7 +304,6 @@ pub fn render(frame: &mut Frame, layout: &LayoutSnapshot, ui: &Ui, theme: &Theme
         Paragraph::new(left).style(Style::default().fg(theme.dim).bg(theme.status_bg)),
         areas[2],
     );
-    // Right status widgets, drawn over the same row at the right edge.
     let widgets = status_right_spans(status_right, layout, theme);
     if !widgets.is_empty() {
         frame.render_widget(
@@ -377,11 +324,9 @@ pub fn render(frame: &mut Frame, layout: &LayoutSnapshot, ui: &Ui, theme: &Theme
     if let Some(settings) = settings {
         render_overlay(frame, frame.area(), settings, theme);
     }
-    // The help overlay draws last so it sits above every other surface.
     if let Some(help) = help {
         render_overlay(frame, frame.area(), help, theme);
     }
-    // The picker draws over everything, with a state-colored dot per row.
     if let Some(picker) = picker {
         overlay::render_picker(frame, frame.area(), &picker.overlay, theme, |index| {
             let state = picker.state_at(index);
@@ -393,7 +338,6 @@ pub fn render(frame: &mut Frame, layout: &LayoutSnapshot, ui: &Ui, theme: &Theme
     }
 }
 
-// The leading dot glyph for a picker row, matching the sidebar's state marks.
 fn picker_dot(state: AgentStateKind) -> &'static str {
     match state {
         AgentStateKind::Working => "◐ ",
@@ -402,7 +346,6 @@ fn picker_dot(state: AgentStateKind) -> &'static str {
     }
 }
 
-/// The active tab's name in the active workspace, for the status bar / title.
 fn active_tab_name(layout: &LayoutSnapshot) -> &str {
     layout
         .workspaces
@@ -418,8 +361,6 @@ fn active_tab_name(layout: &LayoutSnapshot) -> &str {
         .unwrap_or("")
 }
 
-/// Build the border block for a pane: `#id name — state` on the left (id dim)
-/// with a `[scroll]` marker, and the cwd basename right-aligned when wide enough.
 fn pane_block<'a>(
     pane: &'a kodade_cli_proto::PaneSnapshot,
     rect: Rect,
@@ -439,7 +380,6 @@ fn pane_block<'a>(
         .borders(Borders::ALL)
         .title_top(Line::from(spans))
         .border_style(Style::default().fg(border_color(theme, pane.state, pane.focused)));
-    // Show the cwd basename on the right of the top border on wide panes.
     if rect.width >= 30 {
         if let Some(base) = pane
             .cwd
@@ -454,7 +394,6 @@ fn pane_block<'a>(
     block
 }
 
-/// Draw one big pane id centered in the pane, accent-on-bg, for the flash.
 fn render_pane_flash(frame: &mut Frame, id: PaneId, rect: Rect, theme: &Theme) {
     if rect.width <= 2 || rect.height <= 2 {
         return;
@@ -474,8 +413,6 @@ fn render_pane_flash(frame: &mut Frame, id: PaneId, rect: Rect, theme: &Theme) {
     );
 }
 
-/// Right-side status widgets in config order, joined by two spaces plus a
-/// trailing pad so nothing sits flush against the terminal edge.
 fn status_right_spans(
     widgets: &[StatusWidget],
     layout: &LayoutSnapshot,
@@ -515,7 +452,6 @@ fn status_right_spans(
     spans
 }
 
-/// Panes reporting `blocked` across every workspace.
 fn blocked_count(layout: &LayoutSnapshot) -> usize {
     layout
         .workspaces
@@ -526,12 +462,10 @@ fn blocked_count(layout: &LayoutSnapshot) -> usize {
         .count()
 }
 
-/// Local host name, read once via `gethostname` and cached.
 fn hostname() -> &'static str {
     static HOST: OnceLock<String> = OnceLock::new();
     HOST.get_or_init(|| {
         let mut buf = [0_u8; 256];
-        // SAFETY: buf is valid for buf.len() bytes; gethostname NUL-terminates.
         let rc = unsafe { libc::gethostname(buf.as_mut_ptr() as *mut libc::c_char, buf.len()) };
         if rc != 0 {
             return String::new();
@@ -541,9 +475,7 @@ fn hostname() -> &'static str {
     })
 }
 
-/// Local `HH:MM` without pulling in a date crate.
 fn local_hh_mm() -> String {
-    // SAFETY: localtime_r writes into a zeroed tm we own; time() takes null.
     unsafe {
         let now = libc::time(std::ptr::null_mut());
         let mut tm: libc::tm = std::mem::zeroed();
@@ -552,10 +484,6 @@ fn local_hh_mm() -> String {
     }
 }
 
-/// Draw the copy-mode viewport: plain history lines from `top`, with the
-/// selection in `theme.selection`, search matches in `theme.accent`, and the
-/// cursor cell reversed. Copy mode is intentionally unstyled otherwise — the
-/// frozen cell colors of the live screen are not reproduced here.
 fn render_copy(frame: &mut Frame, cm: &CopyMode, area: Rect, theme: &Theme) {
     let height = area.height as usize;
     let rows: Vec<Line> = (0..height)
@@ -574,8 +502,6 @@ fn render_copy(frame: &mut Frame, cm: &CopyMode, area: Rect, theme: &Theme) {
     );
 }
 
-/// One copy-mode line as styled spans, grouping runs of equal style. Priority
-/// is cursor > selection > search match > base text.
 fn copy_line<'a>(cm: &'a CopyMode, row: usize, theme: &Theme) -> Line<'a> {
     let line = cm.line(row);
     let selection = cm.selection_span(row);
@@ -610,15 +536,12 @@ fn copy_line<'a>(cm: &'a CopyMode, row: usize, theme: &Theme) -> Line<'a> {
     if !text.is_empty() {
         spans.push(Span::styled(text, style));
     }
-    // A cursor resting at or past end-of-line gets a trailing highlighted cell.
     if cursor_col == Some(line.chars().count()) {
         spans.push(Span::styled(" ", cursor_style));
     }
     Line::from(spans)
 }
 
-/// Convert a pane `Screen` into styled ratatui lines. Shared by the live pane
-/// draw and copy mode so both look the same.
 pub fn pane_lines<'a>(
     screen: &'a Screen,
     theme: &Theme,
@@ -641,8 +564,6 @@ pub fn pane_lines<'a>(
         .collect()
 }
 
-/// One run as spans, split where the mouse selection starts or ends so the
-/// selected cells get `theme.selection` as their background (#12).
 fn run_spans<'a>(
     run: &'a Run,
     theme: &Theme,
@@ -700,8 +621,6 @@ fn run_span<'a>(run: &'a Run, theme: &Theme) -> Span<'a> {
     Span::styled(run.text.as_str(), style)
 }
 
-/// Indexed colors 0–15 come from the theme `[ansi]` palette (#8); 16–255 use
-/// the fixed xterm extension so clients cannot change pane appearance.
 fn cell_color(color: CellColor, theme: &Theme) -> Option<Color> {
     match color {
         CellColor::Default => None,
@@ -723,15 +642,12 @@ fn bg_color(color: CellColor, theme: &Theme) -> Color {
     cell_color(color, theme).unwrap_or(theme.bg)
 }
 
-/// Draw a block cursor inside the pane border, keeping whatever character sits
-/// under it visible in the pane background color.
 fn render_cursor(frame: &mut Frame, screen: &Screen, rect: Rect, theme: &Theme) {
     if !screen.cursor_visible {
         return;
     }
     let x = rect.x.saturating_add(1).saturating_add(screen.cursor_col);
     let y = rect.y.saturating_add(1).saturating_add(screen.cursor_row);
-    // Inner area only: the border occupies the outer ring.
     if x + 1 >= rect.x + rect.width || y + 1 >= rect.y + rect.height {
         return;
     }
@@ -743,8 +659,6 @@ fn render_cursor(frame: &mut Frame, screen: &Screen, rect: Rect, theme: &Theme) 
     );
 }
 
-/// The character currently under the cursor, walking runs by display width so
-/// wide characters count for two columns.
 fn cursor_char(screen: &Screen) -> Option<String> {
     let runs = screen.rows.get(screen.cursor_row as usize)?;
     let mut column = 0u16;
@@ -760,8 +674,6 @@ fn cursor_char(screen: &Screen) -> Option<String> {
     None
 }
 
-/// Label for one tab, matching `input::tab_spans` geometry exactly so mouse
-/// hit-testing lines up with what is rendered.
 pub fn tab_label(name: &str, active: bool, state: AgentStateKind) -> String {
     let dot = state_dot(state);
     let name = truncate_ellipsis(name, MAX_TAB_NAME);
@@ -772,7 +684,6 @@ pub fn tab_label(name: &str, active: bool, state: AgentStateKind) -> String {
     }
 }
 
-/// One hit map for the compact header and its mouse controls.
 pub fn compact_controls(
     area: Rect,
     machines: bool,
@@ -799,10 +710,8 @@ pub fn compact_controls(
     .collect()
 }
 
-/// Draw the fixed workspace label and a scrolling strip of tabs.
 fn render_tab_bar(frame: &mut Frame, workspace: &str, tabs: &[TabInfo], area: Rect, theme: &Theme) {
     let base = Style::default().bg(theme.tabbar_bg);
-    // Fixed prefix fills the whole row (background) and draws the wordmark.
     frame.render_widget(
         Paragraph::new(Line::from(vec![
             Span::styled(TAB_PREFIX, base.fg(theme.accent)),
@@ -826,13 +735,10 @@ fn render_tab_bar(frame: &mut Frame, workspace: &str, tabs: &[TabInfo], area: Re
     );
 }
 
-/// Column where the first tab starts, relative to the tab-bar area origin.
 fn tab_bar_start(workspace: &str) -> u16 {
     (TAB_PREFIX.chars().count() + workspace.chars().count() + 2) as u16
 }
 
-/// Tab labels only (no wordmark), positioned from column 0. `tab_spans(0, ..)`
-/// mirrors this geometry so hit-testing lines up after the same scroll offset.
 fn tab_bar_spans_only<'a>(tabs: &'a [TabInfo], theme: &Theme) -> Vec<Span<'a>> {
     let base = Style::default().bg(theme.tabbar_bg);
     let mut spans = Vec::new();
@@ -848,7 +754,6 @@ fn tab_bar_spans_only<'a>(tabs: &'a [TabInfo], theme: &Theme) -> Vec<Span<'a>> {
         } else {
             base.fg(theme.text)
         };
-        // Blocked tabs tint bold in the blocked color, matching the border/row.
         if tab.state == AgentStateKind::Blocked {
             style = style.fg(theme.blocked).add_modifier(Modifier::BOLD);
         }
@@ -857,8 +762,6 @@ fn tab_bar_spans_only<'a>(tabs: &'a [TabInfo], theme: &Theme) -> Vec<Span<'a>> {
     spans
 }
 
-/// Horizontal scroll (in columns) so the active tab is fully visible when the
-/// tabs overflow the available width. Shared by render and hit-testing.
 fn tab_scroll_offset(tabs: &[TabInfo], available: u16) -> u16 {
     let rel = tab_spans(0, tabs);
     let total = rel.last().map(|span| span.end).unwrap_or(0);
@@ -879,8 +782,6 @@ fn tab_scroll_offset(tabs: &[TabInfo], available: u16) -> u16 {
     offset
 }
 
-/// Effective sidebar width for the current mode and config (#19). Full clamps
-/// the configured width; compact is a 3-column rail; hidden is a 1-column gutter.
 pub fn sidebar_width(mode: SidebarMode, config: &Config) -> u16 {
     use crate::config::{SIDEBAR_WIDTH_MAX, SIDEBAR_WIDTH_MIN};
     match mode {
@@ -902,7 +803,6 @@ pub fn content_area(area: Rect, mode: SidebarMode, config: &Config) -> Rect {
         .split(area)[1]
 }
 
-/// A heading row (lowercase dim, no target).
 fn heading_row(label: &str) -> SidebarRow {
     SidebarRow {
         kind: SidebarKind::Heading,
@@ -914,24 +814,16 @@ fn heading_row(label: &str) -> SidebarRow {
     }
 }
 
-/// Build the sidebar model: a `workspaces` heading plus one row per workspace,
-/// expanding tabs and agents for every workspace not in `collapsed`; then an
-/// `agents` panel section when `agents_panel` is set and any agents exist (#19).
 pub fn sidebar_rows(
     layout: &LayoutSnapshot,
     collapsed: &HashSet<WorkspaceId>,
     agents_panel: bool,
 ) -> SidebarModel {
     let mut workspaces = vec![heading_row("workspaces")];
-    // Worktree workspaces nest under their parent repo workspace, so emit each
-    // top-level workspace followed immediately by its worktree children (#22).
     for (workspace, is_worktree) in ordered_workspaces(layout) {
         let expanded = !collapsed.contains(&workspace.id);
-        // Rows under a non-active but expanded workspace draw dimmer.
         let dim = !workspace.active;
         let caret = if expanded { "▾" } else { "▸" };
-        // A worktree row is indented one level and labelled by its branch; a
-        // normal repo workspace shows its branch dimmed after the name (#22).
         let (label, tab_indent, pane_indent) = if is_worktree {
             let branch = workspace.branch.as_deref().unwrap_or(&workspace.name);
             (format!("  {caret} ⎇ {branch}"), "    ", "      ")
@@ -988,9 +880,6 @@ pub fn sidebar_rows(
     SidebarModel { workspaces, agents }
 }
 
-/// Client endpoint rows lead the same scrollable model as workspaces and
-/// agents. Endpoint identity is part of the target, so daemon-local ids may
-/// collide safely across machines.
 pub fn sidebar_rows_with_machines(
     layout: &LayoutSnapshot,
     collapsed: &HashSet<WorkspaceId>,
@@ -1022,8 +911,6 @@ pub fn sidebar_rows_with_machines(
     model
 }
 
-/// Build one scrollable tree from every cached endpoint. Each daemon-local id
-/// is wrapped in the owning endpoint before rows are concatenated.
 pub fn sidebar_rows_for_endpoints(
     entries: &[(EndpointId, String, String, LayoutSnapshot)],
     collapsed: &BTreeMap<EndpointId, HashSet<WorkspaceId>>,
@@ -1089,14 +976,10 @@ pub fn sidebar_rows_for_endpoints(
     model
 }
 
-/// Workspaces in sidebar order: each top-level workspace followed by its
-/// worktree children (`parent` points at it), then any worktree whose parent is
-/// not open. The bool flags a worktree workspace so it renders nested (#22).
 fn ordered_workspaces(layout: &LayoutSnapshot) -> Vec<(&WorkspaceInfo, bool)> {
     let present = |id: WorkspaceId| layout.workspaces.iter().any(|item| item.id == id);
     let mut ordered = Vec::with_capacity(layout.workspaces.len());
     for workspace in &layout.workspaces {
-        // A worktree whose parent is present is emitted under that parent below.
         if workspace.parent.is_some_and(present) {
             continue;
         }
@@ -1110,7 +993,6 @@ fn ordered_workspaces(layout: &LayoutSnapshot) -> Vec<(&WorkspaceInfo, bool)> {
     ordered
 }
 
-/// A `● Name · workspace/tab age` label for an agent, with the given indent.
 fn agent_label(indent: &str, agent: &AgentInfo) -> String {
     match agent.state {
         AgentStateKind::Blocked | AgentStateKind::Working | AgentStateKind::Done => {
@@ -1124,8 +1006,6 @@ fn agent_label(indent: &str, agent: &AgentInfo) -> String {
     }
 }
 
-/// The agents-panel section: a heading plus every agent pane in the session,
-/// sorted by urgency (blocked, working, done, idle) then age (#19).
 fn agents_panel_rows(layout: &LayoutSnapshot) -> Vec<SidebarRow> {
     let mut agents: Vec<(
         &WorkspaceInfo,
@@ -1171,7 +1051,6 @@ fn agents_panel_rows(layout: &LayoutSnapshot) -> Vec<SidebarRow> {
     rows
 }
 
-/// Urgency rank for the agents panel sort: blocked first, idle/unknown last.
 fn urgency(state: AgentStateKind) -> u8 {
     match state {
         AgentStateKind::Blocked => 0,
@@ -1182,24 +1061,17 @@ fn urgency(state: AgentStateKind) -> u8 {
     }
 }
 
-/// How the sidebar height splits between the scrolling workspaces list and the
-/// agents panel (min of the agent rows and 40% of the height), plus the
-/// workspace scroll offset that keeps the selected navigate row visible.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct SidebarLayout {
     pub ws_offset: usize,
     pub ws_height: u16,
-    /// First row (relative to the sidebar top) of the agents panel.
     pub agents_y: u16,
     pub agents_height: u16,
-    /// First agents-section row drawn, so a selected agent past the panel
-    /// height scrolls into view (#19).
     pub agents_offset: usize,
 }
 
 pub fn sidebar_layout(height: u16, model: &SidebarModel, selected: Option<usize>) -> SidebarLayout {
     let agents_len = model.agents.len() as u16;
-    // Agents panel takes min(agents+heading, 40% of the sidebar height).
     let agents_height = if agents_len == 0 {
         0
     } else {
@@ -1207,9 +1079,6 @@ pub fn sidebar_layout(height: u16, model: &SidebarModel, selected: Option<usize>
     };
     let ws_height = height.saturating_sub(agents_height);
     let ws_len = model.workspaces.len();
-    // Scroll each section so its selected row stays visible. When the selection
-    // sits in the agents panel, hold the workspaces list at the bottom of its
-    // range (its "last" offset) rather than snapping back to the top.
     let ws_offset = match selected {
         Some(index) if index < ws_len && ws_height > 0 => {
             index.saturating_sub(ws_height as usize - 1)
@@ -1234,8 +1103,6 @@ pub fn sidebar_layout(height: u16, model: &SidebarModel, selected: Option<usize>
     }
 }
 
-/// Map a sidebar screen row (relative to the sidebar top) to a flat row index
-/// and the row itself, skipping headings. Used by clicks and right-clicks.
 pub fn sidebar_row_at<'a>(
     model: &'a SidebarModel,
     layout: &SidebarLayout,
@@ -1258,7 +1125,6 @@ pub fn sidebar_row_at<'a>(
     }
 }
 
-/// Compact state age: seconds under a minute, minutes under an hour, else hours.
 pub fn format_age(secs: u64) -> String {
     if secs < 60 {
         format!("{secs}s")
@@ -1269,8 +1135,6 @@ pub fn format_age(secs: u64) -> String {
     }
 }
 
-/// A workspace's swatch color: an explicit `#rrggbb`, or the auto-hashed
-/// fallback keyed on its name (#19).
 fn workspace_color(workspace: &WorkspaceInfo) -> Color {
     workspace
         .color
@@ -1279,8 +1143,6 @@ fn workspace_color(workspace: &WorkspaceInfo) -> Color {
         .unwrap_or_else(|| auto_color(&workspace.name))
 }
 
-/// Deterministic swatch color for a name: FNV-1a hash picks from the theme ANSI
-/// palette indices 1–6 and 9–14 (skipping black/white/grey) (#19).
 pub fn auto_color(name: &str) -> Color {
     const PALETTE: [u8; 12] = [1, 2, 3, 4, 5, 6, 9, 10, 11, 12, 13, 14];
     let mut hash: u32 = 0x811c_9dc5;
@@ -1317,7 +1179,6 @@ fn render_sidebar(
         sidebar_rows_for_endpoints(endpoint_layouts, endpoint_collapsed, agents_panel, machines)
     };
     let place = sidebar_layout(area.height, &model, navigate);
-    // Workspaces list (scrolled to keep the selected row visible).
     for screen in 0..place.ws_height {
         let index = place.ws_offset + screen as usize;
         let Some(row) = model.workspaces.get(index) else {
@@ -1326,7 +1187,6 @@ fn render_sidebar(
         let selected = navigate == Some(index);
         draw_sidebar_row(frame, area, area.y + screen, row, selected, theme);
     }
-    // Agents panel, pinned below the workspaces list (scrolled to its selection).
     for screen in 0..place.agents_height {
         let index = place.agents_offset + screen as usize;
         let Some(row) = model.agents.get(index) else {
@@ -1345,8 +1205,6 @@ fn render_sidebar(
     }
 }
 
-/// Draw one sidebar row at absolute screen `y`, with an optional leading color
-/// swatch for workspace rows and the trailing state dot.
 fn draw_sidebar_row(
     frame: &mut Frame,
     area: Rect,
@@ -1372,9 +1230,6 @@ fn draw_sidebar_row(
             style
         }
     };
-    // A workspace row reserves a 1-cell swatch before its label. The cell is
-    // always reserved (even when selected) so the label never shifts; on a
-    // selected row the swatch sits under the accent background.
     if let Some(color) = row.color {
         let swatch = if selected {
             base
@@ -1398,11 +1253,8 @@ fn draw_sidebar_row(
     );
 }
 
-/// Render a row's label plus its trailing state dot into `width` columns,
-/// reserving the dot's cell so truncation drops label text, never the dot (#19).
 fn sidebar_row_text(row: &SidebarRow, width: usize) -> String {
     let dot = sidebar_dot(row.state);
-    // Leading space + the (single-column) dot.
     let reserved = dot.chars().count() + 1;
     if width <= reserved {
         return truncate_ellipsis(&format!("{} {}", row.label, dot), width);
@@ -1411,8 +1263,6 @@ fn sidebar_row_text(row: &SidebarRow, width: usize) -> String {
     format!("{label} {dot}")
 }
 
-/// One state dot per workspace, colored by rollup state; the active workspace's
-/// dot draws on the accent. Row `i` (from the sidebar top) is workspace `i`.
 pub fn render_sidebar_rail(frame: &mut Frame, layout: &LayoutSnapshot, area: Rect, theme: &Theme) {
     frame.render_widget(
         Block::default().style(Style::default().bg(theme.sidebar_bg)),
@@ -1437,8 +1287,6 @@ pub fn render_sidebar_rail(frame: &mut Frame, layout: &LayoutSnapshot, area: Rec
     }
 }
 
-/// Hit-test the compact rail: a click on row `rel_row` (from the sidebar top)
-/// selects that workspace, if one is drawn there.
 pub fn rail_workspace_at(layout: &LayoutSnapshot, rel_row: u16) -> Option<WorkspaceId> {
     layout
         .workspaces
@@ -1464,7 +1312,6 @@ fn render_menu(frame: &mut Frame, menu: &Menu, area: Rect, theme: &Theme) {
             MenuAction::Color => "Color…",
         })
         .collect::<Vec<_>>();
-    // Flip the menu left of the click when it would clip the right edge (#24).
     let x = menu_origin_x(menu.x, area.width);
     let width = MENU_WIDTH.min(area.width.saturating_sub(x));
     for (index, label) in labels.iter().enumerate() {
@@ -1484,8 +1331,6 @@ fn render_menu(frame: &mut Frame, menu: &Menu, area: Rect, theme: &Theme) {
     }
 }
 
-/// Truncate `text` to `width` columns, appending `…` when it overflows. Counts
-/// `char`s (not display width), which suits the labels this draws (#11).
 pub fn truncate_ellipsis(text: &str, width: usize) -> String {
     if text.chars().count() <= width {
         return text.to_string();
@@ -1542,9 +1387,6 @@ fn state_name(state: AgentStateKind) -> &'static str {
     }
 }
 
-/// Hit-test spans for the tab bar, in absolute screen columns. `area` is the
-/// content region (right of the sidebar). Applies the same scroll offset and
-/// clipping as `render_tab_bar`, so clicks land on the rendered tabs.
 pub fn tab_spans_for(layout: &LayoutSnapshot, area: Rect) -> Vec<TabSpan> {
     let workspace = layout
         .workspaces
@@ -1565,7 +1407,6 @@ pub fn tab_spans_for(layout: &LayoutSnapshot, area: Rect) -> Vec<TabSpan> {
         .filter_map(|(span, tab)| {
             let s = span.start as i32 - offset as i32;
             let e = span.end as i32 - offset as i32;
-            // Fully scrolled off the left, or starts past the right edge.
             if e <= 0 || s >= available as i32 {
                 return None;
             }
@@ -1696,7 +1537,6 @@ mod tests {
     #[test]
     fn sidebar_rows_expand_workspaces_and_hit_test_targets() {
         let model = sidebar_rows(&snapshot(), &no_collapse(), false);
-        // heading, active ws, its tab, its pane, other ws + tab (also expanded).
         assert_eq!(model.workspaces.len(), 6);
         assert_eq!(model.workspaces[0].kind, SidebarKind::Heading);
         assert_eq!(model.workspaces[0].target, None);
@@ -1709,14 +1549,11 @@ mod tests {
             model.workspaces[3].target,
             Some(SidebarTarget::Pane(PaneId(3)))
         );
-        // Blocked agent rows carry a compact age label.
         assert_eq!(model.workspaces[3].label, "    Codex 4m");
         assert_eq!(model.workspaces[4].label, "▾ other");
-        // Non-active workspace children are dimmer.
         assert!(model.workspaces[5].dim);
 
         let place = sidebar_layout(24, &model, None);
-        // Row 0 is the `workspaces` heading and is not a hit.
         assert_eq!(sidebar_row_at(&model, &place, 0), None);
         assert_eq!(
             sidebar_row_at(&model, &place, 1).map(|(_, row)| row.target.clone()),
@@ -1858,7 +1695,6 @@ mod tests {
     #[test]
     fn worktree_workspaces_nest_under_their_parent_with_branch_labels() {
         let mut layout = snapshot();
-        // The active workspace is a repo on `main`; add a worktree child of it.
         layout.workspaces[0].branch = Some("main".into());
         layout.workspaces.push(WorkspaceInfo {
             id: WorkspaceId(7),
@@ -1877,17 +1713,13 @@ mod tests {
             }],
         });
         let model = sidebar_rows(&layout, &no_collapse(), false);
-        // A repo workspace shows its branch dimmed after the name.
         assert!(model.workspaces[1].label.contains("⎇ main"));
-        // The worktree child renders right after its parent's rows, indented and
-        // labelled by its branch, targeting its own workspace id.
         let worktree = model
             .workspaces
             .iter()
             .find(|row| row.target == Some(SidebarTarget::Workspace(WorkspaceId(7))))
             .expect("worktree row present");
         assert_eq!(worktree.label, "  ▾ ⎇ feat-a");
-        // Its shell tab is indented one level deeper than a top-level tab.
         assert!(model
             .workspaces
             .iter()
@@ -1899,7 +1731,6 @@ mod tests {
         let mut collapsed = HashSet::new();
         collapsed.insert(WorkspaceId(1));
         let model = sidebar_rows(&snapshot(), &collapsed, false);
-        // heading, collapsed active ws (caret ▸, no children), other ws + tab.
         assert_eq!(model.workspaces[1].label, "▸ active");
         assert_eq!(
             model.workspaces[2].target,
@@ -1910,7 +1741,6 @@ mod tests {
     #[test]
     fn agents_panel_sorts_by_urgency() {
         let mut layout = snapshot();
-        // Give the second workspace a working agent so the panel has two entries.
         layout.workspaces[1].tabs[0].agents = vec![AgentInfo {
             pane: PaneId(9),
             name: "Claude".into(),
@@ -1920,7 +1750,6 @@ mod tests {
         }];
         let model = sidebar_rows(&layout, &no_collapse(), true);
         assert_eq!(model.agents[0].kind, SidebarKind::Heading);
-        // Blocked outranks working.
         assert_eq!(model.agents[1].target, Some(SidebarTarget::Pane(PaneId(3))));
         assert_eq!(model.agents[2].target, Some(SidebarTarget::Pane(PaneId(9))));
     }
@@ -1948,7 +1777,6 @@ mod tests {
     #[test]
     fn agents_panel_takes_at_most_40_percent_and_workspaces_scroll() {
         let mut layout = snapshot();
-        // Enough agents that the panel wants more than 40% of a short sidebar.
         layout.workspaces[1].tabs[0].agents = (0..10)
             .map(|i| AgentInfo {
                 pane: PaneId(100 + i),
@@ -1960,10 +1788,8 @@ mod tests {
             .collect();
         let model = sidebar_rows(&layout, &no_collapse(), true);
         let place = sidebar_layout(20, &model, None);
-        // 40% of 20 = 8 rows for the agents panel; the rest is the list.
         assert_eq!(place.agents_height, 8);
         assert_eq!(place.ws_height, 12);
-        // Selecting a workspace row past the visible list scrolls it into view.
         let last_ws = model.workspaces.len() - 1;
         let deep = sidebar_layout(6, &model, Some(last_ws));
         assert_eq!(deep.ws_offset, last_ws + 1 - deep.ws_height as usize);
@@ -1972,7 +1798,6 @@ mod tests {
     #[test]
     fn agents_panel_scrolls_and_hit_tests_its_selection() {
         let mut layout = snapshot();
-        // Ten agents in the second workspace so the panel overflows.
         layout.workspaces[1].tabs[0].agents = (0..10)
             .map(|i| AgentInfo {
                 pane: PaneId(100 + i),
@@ -1984,19 +1809,14 @@ mod tests {
             .collect();
         let model = sidebar_rows(&layout, &no_collapse(), true);
         let ws_len = model.workspaces.len();
-        // Select the last agent row (flat index past the panel height).
         let last_agent = ws_len + model.agents.len() - 1;
         let place = sidebar_layout(20, &model, Some(last_agent));
         assert_eq!(place.agents_height, 8);
-        // The agents section scrolled so the selected row is the last drawn one.
         assert_eq!(
             place.agents_offset,
             model.agents.len() - place.agents_height as usize
         );
-        // The workspaces list holds at the bottom of its range, not snapped to 0.
         assert_eq!(place.ws_offset, ws_len - place.ws_height as usize);
-        // The selected agent row is drawn on the panel's last screen line and is
-        // hit-testable there (it was previously off-panel and unreachable).
         let last_screen = place.agents_y + place.agents_height - 1;
         let (flat, row) = sidebar_row_at(&model, &place, last_screen).expect("row drawn");
         assert_eq!(flat, last_agent);
@@ -2015,7 +1835,6 @@ mod tests {
         };
         let dot = sidebar_dot(AgentStateKind::Blocked);
         let text = sidebar_row_text(&row, 12);
-        // Fits the width and always ends with the state dot (never truncated off).
         assert_eq!(text.chars().count(), 12);
         assert!(text.ends_with(dot), "{text:?} should keep the dot");
         assert!(text.contains('…'), "long label should be ellipsized");
@@ -2024,7 +1843,6 @@ mod tests {
     #[test]
     fn auto_color_is_stable_per_name() {
         assert_eq!(auto_color("kodade-cli"), auto_color("kodade-cli"));
-        // Every color comes from the 1–6 / 9–14 palette bands.
         for name in ["a", "workspace", "agents", "main", "x"] {
             match auto_color(name) {
                 Color::Indexed(i) => assert!((1..=6).contains(&i) || (9..=14).contains(&i)),
@@ -2040,7 +1858,6 @@ mod tests {
         layout.workspaces[0].root = Some("/Users/keith/src/webapp".into());
         let model = sidebar_rows(&layout, &no_collapse(), false);
         assert_eq!(model.workspaces[1].label, "▾ app  webapp");
-        // A basename equal to the name is not repeated.
         layout.workspaces[0].root = Some("/Users/keith/src/app".into());
         assert_eq!(
             sidebar_rows(&layout, &no_collapse(), false).workspaces[1].label,
@@ -2068,19 +1885,15 @@ mod tests {
         let workspace = "active";
         let mut layout = snapshot();
         layout.tabs = tabs.clone();
-        // Rendered wordmark + workspace + 2 spaces before the first tab. A wide
-        // area means no overflow, so the scroll offset is zero.
         let area = Rect::new(0, 0, 200, 24);
         let start = area.x + (TAB_PREFIX.chars().count() + workspace.chars().count() + 2) as u16;
         let spans = tab_spans_for(&layout, area);
-        // Each hit-test span must be exactly as wide as the rendered label, and
-        // the labels must be the ones tab_bar_spans draws.
         let mut column = start;
         for (span, tab) in spans.iter().zip(&tabs) {
             let label = tab_label(&tab.name, tab.active, tab.state);
             assert_eq!(span.start, column);
             assert_eq!(span.end - span.start, label.chars().count() as u16);
-            column = span.end + 1; // single-space separator between tabs
+            column = span.end + 1;
         }
     }
 
@@ -2111,7 +1924,6 @@ mod tests {
         };
         let lines = pane_lines(&screen, &theme, None);
         let spans = &lines[0].spans;
-        // 0–15 come from the theme palette; 16+ are fixed xterm RGB.
         assert_eq!(spans[0].style.fg, Some(theme.ansi[2]));
         assert_eq!(spans[0].style.bg, Some(theme.bg));
         assert!(spans[0].style.add_modifier.contains(Modifier::BOLD));
@@ -2125,7 +1937,6 @@ mod tests {
             spans[1].style.add_modifier,
             Modifier::ITALIC | Modifier::UNDERLINED | Modifier::DIM | Modifier::REVERSED
         );
-        // Default fg/bg fall back to the theme's text and pane background.
         assert_eq!(spans[2].style.fg, Some(theme.text));
         assert_eq!(spans[2].style.bg, Some(theme.bg));
         assert_eq!(spans[2].style.add_modifier, Modifier::empty());
@@ -2149,7 +1960,6 @@ mod tests {
         selection.set_head((0, 2), &screen);
         let lines = pane_lines(&screen, &theme, Some(&selection));
         let spans = &lines[0].spans;
-        // The run splits into before / selected / after.
         assert_eq!(spans.len(), 3);
         assert_eq!(spans[0].content.as_ref(), "h");
         assert_eq!(spans[0].style.bg, Some(theme.bg));
@@ -2250,8 +2060,6 @@ mod tests {
             .draw(|frame| render(frame, &layout, &ui, &theme))
             .expect("frame renders");
         let buffer = terminal.backend().buffer();
-        // Pane content starts one row below the tab bar and one cell inside the
-        // border; `o` is themed red and `k` sits under the block cursor.
         let first = &buffer[(2, 2)];
         assert_eq!(first.symbol(), "o");
         assert_eq!(first.fg, theme.ansi[1]);
@@ -2281,10 +2089,7 @@ mod tests {
             content_area(area, SidebarMode::Hidden, &config),
             Rect::new(1, 0, 79, 24)
         );
-        // Compact is a 3-column rail.
         assert_eq!(sidebar_width(SidebarMode::Compact, &config), 3);
-        // #24: content width + sidebar/gutter width must cover the whole row so
-        // `pane_cols` never drifts by the collapsed 1-col gutter.
         for mode in [SidebarMode::Full, SidebarMode::Compact, SidebarMode::Hidden] {
             assert_eq!(
                 content_area(area, mode, &config).width + sidebar_width(mode, &config),
@@ -2316,7 +2121,6 @@ mod tests {
         layout.tabs = (1..=8)
             .map(|i| tab(i, &format!("tab{i}"), i == 6))
             .collect();
-        // Narrow content area forces overflow (8 tabs, ~6 cols each).
         let area = Rect::new(0, 0, 40, 24);
         let start = tab_bar_start("active");
         let available = area.width - start;
@@ -2325,12 +2129,10 @@ mod tests {
             .iter()
             .find(|span| span.id == TabId(6))
             .expect("active tab is drawn");
-        // The active tab lands fully inside the visible tab strip.
         assert!(active.start >= area.x + start);
         assert!(active.end <= area.x + start + available);
         let label = tab_label("tab6", true, AgentStateKind::Idle);
         assert_eq!(active.end - active.start, label.chars().count() as u16);
-        // The first tab scrolled off the left edge (absent or left-clipped).
         let first = spans.iter().find(|span| span.id == TabId(1));
         assert!(first.is_none_or(|span| span.start == area.x + start));
     }
@@ -2342,7 +2144,6 @@ mod tests {
 
         let theme = Theme::kodade_dark();
         let mut layout = snapshot();
-        // The active workspace, its tab, and the pane are all blocked.
         layout.tabs = vec![tab(2, "agents", true)];
         layout.tabs[0].state = AgentStateKind::Blocked;
         layout.panes = vec![PaneSnapshot {
@@ -2402,11 +2203,8 @@ mod tests {
         let has_blocked_fg = |y: u16, xs: std::ops::Range<u16>| {
             xs.clone().any(|x| buffer[(x, y)].fg == theme.blocked)
         };
-        // Pane border: top-left corner of the content area is drawn blocked.
         assert_eq!(buffer[(width, 1)].fg, theme.blocked);
-        // Tab bar row (y=0) carries the blocked tab label.
         assert!(has_blocked_fg(0, width..80));
-        // Sidebar workspace row (y=1, below the heading) is tinted blocked.
         assert!(has_blocked_fg(1, 0..width));
     }
 }

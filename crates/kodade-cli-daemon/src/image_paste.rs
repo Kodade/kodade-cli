@@ -1,4 +1,3 @@
-//! Private, bounded PNG attachments retained until the session stops.
 use anyhow::{bail, Context, Result};
 use base64::{engine::general_purpose::STANDARD, Engine};
 use serde::{Deserialize, Serialize};
@@ -102,8 +101,6 @@ impl Inbox {
         Ok(path)
     }
 
-    /// Remove an attachment whose path was handed to a pane but could not be
-    /// written. Filesystem work happens outside the state lock.
     pub fn discard(&self, path: &std::path::Path) {
         let bytes = match fs::metadata(path) {
             Ok(metadata) => metadata.len() as usize,
@@ -134,7 +131,6 @@ impl Inbox {
         self.0.lock().expect("image inbox lock").clone()
     }
 
-    /// Stage access to the source's attachments without taking deletion rights.
     pub(crate) fn import(directory: Option<Directory>) -> Result<Self> {
         let Some(mut directory) = directory else {
             return Ok(Self::default());

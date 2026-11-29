@@ -1,5 +1,4 @@
 #!/usr/bin/env python3
-"""Exercise plugin selection and pane context through a controlling TTY."""
 import fcntl, json, os, pty, signal, struct, subprocess, sys, tempfile, termios, threading, time
 from pathlib import Path
 
@@ -16,15 +15,12 @@ def controlling_terminal():
     os.setsid(); fcntl.ioctl(0, termios.TIOCSCTTY, 0)
 
 def fixture_cell(cli, pane, marker):
-    """Return the client mouse cell for marker from the daemon's live screen."""
     layout = json.loads(cli("ls", "--json"))
     screen = next(item["screen"] for item in layout["panes"] if item["id"] == pane)
     for row, runs in enumerate(screen["rows"]):
         text = "".join(run["text"] for run in runs)
         column = text.find(marker)
         if column >= 0:
-            # The default sidebar is 24 cells wide and panes begin below the
-            # two-row tab/header area. SGR mouse coordinates are one-based.
             return 26 + column, 3 + row
     raise RuntimeError(f"{marker!r} was absent from the live pane screen")
 
@@ -69,15 +65,10 @@ contexts = ["selection"]
         threading.Thread(target=drain, daemon=True).start()
         wait("attach", lambda: b"?2004h" in transcript)
         time.sleep(.3)
-        # Suppress shell echo and clear the pane after the command has run.
-        # This leaves SELECT ME as the only selectable terminal text, so the
-        # selection cannot accidentally include the command used to draw it.
         os.write(master, b"stty -echo; printf '\\033[2J\\033[5;10H\\123\\105\\114\\105\\103\\124\\040\\115\\105'; stty echo\r")
         panes = json.loads(cli("pane", "ls", "--json"))
         focused = next(p["id"] for p in panes if p["focused"])
         wait("pane text", lambda: "SELECT ME" in cli("pane", "read", str(focused)))
-        # The CLI has observed the PTY update; give the attached client one
-        # refresh interval before using that same screen coordinate.
         time.sleep(.3)
         start_x, start_y = fixture_cell(cli, focused, "SELECT ME")
         end_x = start_x + len("SELECT ME") - 1
@@ -98,9 +89,6 @@ contexts = ["selection"]
             for _ in range(2):
                 cli("session", "upgrade")
                 assert private.read_bytes() == original_context, "upgrade removed or changed live action context"
-        # A computed PTY write must still run while the action pane sleeps.
-        # This takes the daemon's public SendKeys route rather than relying on
-        # whichever pane the new action focused in the TUI.
         cli("pane", "send-keys", str(focused), "printf 'RESPONSIVE\\n'", "Enter")
         wait("responsive input", lambda: "RESPONSIVE" in cli("pane", "read", str(focused)))
         cli("pane", "kill", pane_id.read_text())

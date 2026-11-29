@@ -1,5 +1,3 @@
-//! Pure state selection for one pane.
-
 use std::time::Duration;
 
 use kodade_cli_proto::AgentStateKind;
@@ -14,21 +12,13 @@ pub const SCREEN_LINES: usize = 8;
 pub struct HookState {
     pub state: AgentStateKind,
     pub source: String,
-    /// Display identity from a recognized Ködade lifecycle adapter.
     pub agent: Option<String>,
-    /// Foreground process evidence captured when the hook arrived. Hook
-    /// identity cannot survive a process replacement.
     pub process_pid: Option<i32>,
     pub process_name: Option<String>,
     pub age: Duration,
-    /// True when the pane emitted PTY output after this hook was reported.
-    /// A `done` report sticks until output appears (or the next report), rather
-    /// than decaying on the 30 s TTL that other states use.
     pub output_since_report: bool,
 }
 
-/// A hook report is authoritative while this returns true. `done` has no TTL and
-/// sticks until fresh PTY output; every other state uses `HOOK_TTL`.
 fn hook_is_current(hook: &HookState) -> bool {
     if hook.state == AgentStateKind::Done {
         !hook.output_since_report
@@ -42,10 +32,7 @@ pub struct Detection {
     pub agent: Option<String>,
     pub state: AgentStateKind,
     pub reason: String,
-    /// True when a live hook report drove the state. Notifications (#10) treat a
-    /// hook as proof an agent is present even without a manifest match.
     pub from_hook: bool,
-    /// True only when the hook, rather than a manifest, supplied the identity.
     pub identity_from_hook: bool,
 }
 
@@ -63,9 +50,6 @@ pub fn detect(
         .find(|manifest| manifest.identifies(process, title));
     let agent = manifest.map(|manifest| manifest.display.clone());
     if let Some(hook) = hook.filter(hook_is_current) {
-        // Adapter callbacks commonly run under Node/Python instead of the
-        // agent executable. Accept their identity only for the same observed
-        // process, never for a later arbitrary foreground program.
         let hook_agent = (agent.is_none() && hook_matches_wrapper(process, process_pid, &hook))
             .then(|| hook.agent.clone())
             .flatten();
@@ -145,8 +129,6 @@ fn hook_matches_wrapper(process: Option<&str>, process_pid: Option<i32>, hook: &
     let Some(process) = process else {
         return false;
     };
-    // Missing process evidence must fail closed. In particular, never let the
-    // spawn command stand in for a later foreground process.
     let (Some(process_pid), Some(hook_pid)) = (process_pid, hook.process_pid) else {
         return false;
     };
@@ -212,7 +194,6 @@ mod tests {
             }),
         );
         assert_eq!(detected.state, AgentStateKind::Working);
-        // A working/blocked/idle report older than the TTL decays to the screen rule.
         let expired = detect(
             &[manifest()],
             Some("codex"),
@@ -235,7 +216,6 @@ mod tests {
 
     #[test]
     fn done_sticks_without_ttl_until_new_output() {
-        // A very old `done` report still wins as long as no output has arrived.
         let sticky = detect(
             &[manifest()],
             Some("codex"),
@@ -254,8 +234,6 @@ mod tests {
             }),
         );
         assert_eq!(sticky.state, AgentStateKind::Done);
-        // Once the pane produces output, `done` is released and detection falls
-        // back to the screen rule / heuristic.
         let released = detect(
             &[manifest()],
             Some("codex"),
@@ -349,8 +327,6 @@ mod tests {
         )
         .agent
         .is_none());
-        // A replacement Node process is still unrelated: the PID captured by
-        // the adapter callback is part of the hook identity.
         assert!(detect(
             &[],
             Some("node"),
@@ -413,9 +389,6 @@ mod tests {
         toml::from_str(source).expect("built-in manifest parses")
     }
 
-    /// Every new v0.2 manifest ships identification only (process + title), so a
-    /// benign screen must not report `blocked`; detection falls to the output
-    /// heuristic. Each tuple is (manifest source, process name, title substring).
     #[test]
     fn new_manifests_identify_without_false_blocked() {
         let cases = [
@@ -443,15 +416,12 @@ mod tests {
                 manifest.identifies(Some(process), ""),
                 "{process} identified by process name"
             );
-            // Some manifests are process-only: a short title substring (< 5 chars,
-            // e.g. "Amp"/"Pi") would false-positive, so title is intentionally absent.
             if !manifest.title.is_empty() {
                 assert!(
                     manifest.identifies(None, title),
                     "{process} identified by title substring"
                 );
             }
-            // A sourced sample of routine agent output: no attention prompt present.
             let screen = "Working on your request...\nreading files\nediting src/main.rs\n";
             let detected = detect(
                 std::slice::from_ref(&manifest),

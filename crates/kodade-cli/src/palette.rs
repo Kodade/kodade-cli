@@ -1,7 +1,3 @@
-//! The command center: one fuzzy, executable list of everyday Ködade actions
-//! and launchable agent CLIs.  It deliberately knows no TUI state beyond the
-//! live binding table, keeping filtering and activation easy to verify.
-
 use crate::{
     config::{Action, Config},
     overlay::{Overlay, OverlayRow, OverlayTarget},
@@ -36,8 +32,6 @@ struct Item {
     target: PaletteTarget,
 }
 
-/// A filtered command center.  The client owns presentation and invokes the
-/// selected target; the daemon remains the authority that starts the pane.
 pub struct Palette {
     all: Vec<Item>,
     visible: Vec<Item>,
@@ -55,9 +49,6 @@ impl Palette {
         context: &crate::plugins::InvocationContext,
     ) -> Self {
         let mut all = Vec::new();
-        // These are the reliable, documented entry commands for the most-used
-        // bundled manifests. We send them to the attached daemon rather than
-        // probing this client PATH, which keeps remote sessions honest.
         for (name, command) in [
             ("Codex", "codex"),
             ("Claude Code", "claude"),
@@ -204,7 +195,6 @@ mod tests {
     #[test]
     fn command_center_keeps_live_action_bindings_discoverable() {
         let config = Config::default();
-        // A default binding is enough to prove the public palette exposes it.
         let palette = Palette::new(&config);
         assert!(palette
             .overlay

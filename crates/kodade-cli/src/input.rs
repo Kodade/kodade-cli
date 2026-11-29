@@ -21,7 +21,6 @@ pub fn tab_spans(start: u16, tabs: &[TabInfo]) -> Vec<TabSpan> {
     let mut column = start;
     tabs.iter()
         .map(|tab| {
-            // Share the exact rendered label (incl. ellipsis) so hit-testing lines up.
             let label = tab_label(&tab.name, tab.active, tab.state);
             let span = TabSpan {
                 id: tab.id,

@@ -1,5 +1,3 @@
-//! Replace a small configuration file without truncating the user's original.
-
 use anyhow::{Context, Result};
 use std::{
     fs,
@@ -18,7 +16,6 @@ impl Drop for Temp {
 }
 
 pub fn write(path: &Path, contents: &[u8]) -> Result<()> {
-    // Follow existing config symlinks (common with dotfiles) instead of replacing them.
     let path = if path.is_symlink() {
         fs::canonicalize(path).context("resolve configuration symlink")?
     } else {

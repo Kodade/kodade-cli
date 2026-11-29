@@ -1,11 +1,8 @@
-"""Observe complete synchronized frames without assumptions about PTY scheduling."""
-
 SYNC_BEGIN = b"\x1b[?2026h"
 SYNC_END = b"\x1b[?2026l"
 
 
 def completed_frame_contains(output, *markers):
-    """Require every marker in one complete frame, even with queued later draws."""
     offset = 0
     while True:
         begin = output.find(SYNC_BEGIN, offset)

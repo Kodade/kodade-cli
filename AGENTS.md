@@ -23,6 +23,7 @@ cargo build
 cargo run
 cargo test
 cargo fmt && cargo clippy
+python3 scripts/check-comments.py
 ```
 
 ## Architecture
@@ -36,6 +37,10 @@ Rust workspace: `kodade-cli-proto` (socket types), `kodade-cli-daemon` (PTY host
 - Wrap official agent CLIs through the user's login shell; never proxy
   credentials.
 - Progressive disclosure: clear defaults, visible state, escape hatches.
+- No code comments. `scripts/check-comments.py` fails CI on new ones (ratchet
+  baseline `scripts/comment-baseline.json`, which only shrinks). Put the reason
+  in a name, a test, or an ADR in `docs/adr/`. Burn down old ones with the
+  repo skill `delete-comment`.
 
 ## Out of Scope
 - KödWork background tasks, GitHub/review integration, KödChat — desktop-app

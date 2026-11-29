@@ -1,4 +1,3 @@
-//! Image paste targets the selected daemon; the clipboard stays on this client.
 use anyhow::{bail, Context, Result};
 use base64::{engine::general_purpose::STANDARD, Engine};
 use kodade_cli_proto::{ClientMessage, PaneId, ServerMessage};
@@ -38,8 +37,6 @@ pub async fn paste(socket: &Path, pane: PaneId, path: Option<&Path>) -> Result<P
 }
 
 fn read_file(path: &Path) -> Result<Vec<u8>> {
-    // A clipboard action must not hang on a FIFO/device path. O_NONBLOCK also
-    // closes the metadata/open race on Unix before checking the opened file.
     let mut options = std::fs::OpenOptions::new();
     options.read(true);
     #[cfg(unix)]

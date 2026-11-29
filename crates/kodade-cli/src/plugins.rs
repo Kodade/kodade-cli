@@ -1,5 +1,3 @@
-//! Local extension registry and manifest validation.
-
 use crate::commands;
 use anyhow::{anyhow, bail, Context, Result};
 use kodade_cli_proto::{
@@ -53,8 +51,6 @@ pub struct PaletteAction {
     pub action: PluginAction,
 }
 
-/// Data supplied to an extension command. It is serialized to a private file,
-/// never expanded into the plugin's shell command.
 pub use kodade_cli_proto::InvocationContext;
 
 pub async fn command(
@@ -565,7 +561,6 @@ impl Drop for ContextFile {
     }
 }
 
-/// Stable execution seam shared by the palette, CLI, and future command work.
 pub async fn run_action_with_context(
     plugin: &LoadedPlugin,
     action: &PluginAction,
@@ -606,9 +601,6 @@ pub async fn run_action_with_context(
     run_bounded_command(&mut command, timeout, "plugin action").await
 }
 
-/// Build a shell command for a pane action without interpolating plugin data
-/// into shell source. `env` supplies the context, then the fixed wrapper moves
-/// into the plugin directory before invoking the declared command.
 pub fn pane_command(
     plugin: &str,
     directory: &Path,
@@ -623,8 +615,6 @@ pub fn pane_command(
         format!("KODADE_PLUGIN_DIR={}", directory.to_string_lossy()),
         format!("KODADE_PLUGIN_COMMAND={command}"),
         format!("KODADE_WORKSPACE={workspace}"),
-        // The daemon supplies KODADE_PANE for the newly created pane. Keep the
-        // originating focus separate so a plugin never mistakes it for itself.
         format!("KODADE_TARGET_PANE={pane}"),
     ];
     if let Some(action) = action {
@@ -734,17 +724,12 @@ pub async fn install(source: &str) -> Result<PluginManifest> {
     Ok(manifest)
 }
 
-/// Runs an installer child in its own process group. A timeout terminates the
-/// whole group, reaps its leader, and returns an actionable failure instead of
-/// leaving an unattended install or build behind.
 pub async fn run_bounded_command(
     command: &mut tokio::process::Command,
     timeout: Duration,
     label: &str,
 ) -> Result<std::process::ExitStatus> {
     command.stdin(Stdio::null());
-    // SAFETY: the pre_exec closure only calls setpgid, which is async-signal-safe, and
-    // touches no locks, allocation or captured state after fork.
     unsafe {
         command.pre_exec(|| {
             if libc::setpgid(0, 0) == -1 {
@@ -773,8 +758,6 @@ pub async fn run_bounded_command(
 }
 
 async fn settle_group(pid: i32) {
-    // The leader can exit on TERM while a grandchild ignores it. Check the
-    // process group independently, then always escalate after the grace.
     terminate_group(pid, libc::SIGTERM);
     if group_alive(pid) {
         tokio::time::sleep(KILL_GRACE).await;
@@ -783,7 +766,6 @@ async fn settle_group(pid: i32) {
 }
 
 fn group_alive(pid: i32) -> bool {
-    // SAFETY: scalar arguments; signal 0 only probes for the group.
     unsafe {
         libc::kill(-pid, 0) == 0
             || std::io::Error::last_os_error().raw_os_error() == Some(libc::EPERM)
@@ -791,9 +773,6 @@ fn group_alive(pid: i32) -> bool {
 }
 
 fn terminate_group(pid: i32, signal: i32) {
-    // The child made itself group leader in pre_exec; a negative pid targets
-    // the entire group, including shell descendants from a plugin build.
-    // SAFETY: scalar arguments; pid is the group leader created by setpgid in pre_exec.
     unsafe {
         libc::kill(-pid, signal);
     }

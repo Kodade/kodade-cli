@@ -1,5 +1,3 @@
-# Ködade light — warm paper neutrals with burnt-amber accent.
-# State/ANSI colors are darkened from the dark palette for contrast on #faf9f5.
 name = "kodade-light"
 accent = "#9D5729"
 border = "#ddd9cf"

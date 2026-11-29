@@ -9,64 +9,36 @@ const CONFIG_DIR: &str = ".config/kodade-cli";
 
 #[derive(Debug, Clone)]
 pub struct Config {
-    /// Shared daemon settings. The client preserves them in validation/show.
     pub session: SessionSettings,
     pub theme: ThemeChoice,
     pub mouse: bool,
-    /// `[sidebar] show` (alias: top-level `sidebar = true`): show the sidebar
-    /// when the TUI starts.
     pub sidebar: bool,
-    /// `[sidebar] width` in columns, clamped to 16–40 (#19).
     pub sidebar_width: u16,
-    /// `[sidebar] collapsed`: what `prefix b`/auto-hide fall back to (#19).
     pub sidebar_collapsed: CollapsedMode,
-    /// `[sidebar] auto_hide_below`: hide the sidebar under this many columns (#19).
     pub sidebar_auto_hide_below: u16,
-    /// `[sidebar] agents_panel`: show the agents panel below the workspaces (#19).
     pub sidebar_agents_panel: bool,
-    /// `[sidebar] compact_view`: force narrow focus projection on/off, or use
-    /// the terminal width automatically.
     pub compact_view: CompactViewMode,
-    /// `mouse.copy_on_select` — copy as soon as a mouse drag ends (#12).
     pub copy_on_select: bool,
-    /// `mouse.scroll_lines` — rows per wheel notch (#12).
     pub scroll_lines: i16,
-    /// `mouse.passthrough` — forward events to pane apps that ask for the
-    /// mouse (vim, lazygit, htop) instead of selecting text (#12).
     pub passthrough: bool,
-    /// `mouse.clear_on_output` — drop a selection when the pane redraws (#12).
     pub clear_on_output: bool,
-    /// `ui.link_command` — program that opens a ctrl-clicked URL (#12).
     pub link_command: String,
-    /// `notify.enabled` — the master switch for agent notifications (#10).
     pub notify: bool,
-    /// States that raise a notification (`notify.on`).
     pub notify_on: Vec<AgentStateKind>,
-    /// How a notification surfaces (`notify.toast`).
     pub notify_toast: NotifyToast,
-    /// Ring the terminal bell (`notify.bell`).
     pub notify_bell: bool,
-    /// Command run via `sh -c` when a notification fires (`notify.sound`).
     pub notify_sound: String,
-    /// Only notify when the pane is not the focused one on screen
-    /// (`notify.only_when_unfocused`).
     pub notify_only_when_unfocused: bool,
-    /// `paste.sanitize` — strip escape sequences and control bytes from pastes (#21).
     pub paste_sanitize: bool,
     pub prefix: KeyEvent,
-    /// Right-side status bar widgets, in order (#11).
     pub status_right: Vec<StatusWidget>,
-    /// Host terminal title template (#11). `{session}`/`{workspace}`/`{tab}`.
     pub window_title: String,
-    /// Chords that fire after the prefix key.
     bindings: HashMap<KeyEvent, Action>,
-    /// Chords that fire on their own (ctrl/alt chords without `prefix+`).
     globals: HashMap<KeyEvent, Action>,
     pub commands: Vec<ConfiguredCommand>,
     command_bindings: HashMap<KeyEvent, usize>,
     command_globals: HashMap<KeyEvent, usize>,
     named_theme: Option<String>,
-    /// Problems found while loading; printed by `load` and `config validate`.
     pub warnings: Vec<String>,
 }
 
@@ -83,7 +55,6 @@ pub struct ConfiguredCommand {
     pub contexts: Vec<kodade_cli_proto::PluginActionContext>,
 }
 
-/// A right-side status bar widget (#11).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum StatusWidget {
     Zoom,
@@ -104,14 +75,10 @@ impl StatusWidget {
     }
 }
 
-/// How a fired notification is surfaced to the user (#10).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum NotifyToast {
-    /// Status-bar toast for a few seconds (default).
     Status,
-    /// No visible toast; bell/sound may still fire.
     Off,
-    /// Emit OSC 777 / OSC 9 so the host terminal raises a desktop notification.
     System,
 }
 
@@ -134,8 +101,6 @@ impl NotifyToast {
     }
 }
 
-/// Parses a `notify.on` state name; only the states a notification can carry
-/// are accepted.
 fn parse_notify_state(name: &str) -> Option<AgentStateKind> {
     match name {
         "blocked" => Some(AgentStateKind::Blocked),
@@ -164,12 +129,9 @@ pub enum ThemeChoice {
     Named,
 }
 
-/// What a collapsed sidebar looks like (`prefix b` first step, or auto-hide).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CollapsedMode {
-    /// A 3-column rail: one state dot per workspace.
     Compact,
-    /// A 1-column gutter, as in v0.1.
     Hidden,
 }
 
@@ -191,7 +153,6 @@ impl CompactViewMode {
     }
 }
 
-/// Auto compact projection begins below this terminal width.
 pub const COMPACT_VIEW_AUTO_BELOW: u16 = 70;
 
 impl CollapsedMode {
@@ -204,11 +165,9 @@ impl CollapsedMode {
     }
 }
 
-/// Sidebar width bounds (#19).
 pub const SIDEBAR_WIDTH_MIN: u16 = 16;
 pub const SIDEBAR_WIDTH_MAX: u16 = 40;
 pub const SIDEBAR_WIDTH_DEFAULT: u16 = 24;
-/// Upper bound for `sidebar.auto_hide_below` (columns); 0 disables auto-hide.
 pub const SIDEBAR_AUTO_HIDE_MAX: u16 = 400;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -224,15 +183,10 @@ pub enum Action {
     Rename,
     WorkspaceNext,
     NewWorkspace,
-    /// Prompt for a branch and open a git-worktree workspace (#22).
     WorktreeNew,
-    /// Fuzzy workspace switcher overlay (#17).
     WorkspacePicker,
-    /// Fuzzy goto palette over every workspace, tab, and agent pane (#17).
     Goto,
-    /// Search and execute actions or start a supported agent in a new tab.
     CommandCenter,
-    /// Review unread agent notifications with their context.
     Attention,
     SidebarToggle,
     FocusUp,
@@ -245,11 +199,8 @@ pub enum Action {
     ResizeRight,
     Navigate,
     CopyMode,
-    /// Scroll the focused pane's local history by one visible page.
     ScrollUp,
-    /// Return the focused pane's local history toward live output.
     ScrollDown,
-    // Layout management (#14). The payload is the one-based tab position.
     SelectTabIndex(u8),
     CloseTab,
     RenameTab,
@@ -268,26 +219,17 @@ pub enum Action {
     ResizeMode,
     BreakPane,
     LayoutEven,
-    // Config (#20).
     ReloadConfig,
     Settings,
-    /// Flash big pane ids for a second, tmux `display-panes` style (#11).
     DisplayPanes,
-    // Paste (#21): re-paste the internal buffer.
     PasteBuffer,
     PasteImage,
-    /// Toggle mouse capture at runtime so the host terminal can select (#12).
     MouseToggle,
-    // Help overlay (#6).
     Help,
-    // Notifications (#10): jump to the most recent unread notification.
     NotificationJump,
-    /// Cycle attached local/saved-machine endpoints.
     NextMachine,
 }
 
-/// Every remappable action and its config name. Single source of truth for
-/// `Action::parse`, `config show`, the docs table, and the help overlay (#6).
 const ACTIONS: &[(&str, Action)] = &[
     ("split_right", Action::SplitRight),
     ("split_down", Action::SplitDown),
@@ -363,7 +305,6 @@ impl Action {
             .map(|(_, action)| *action)
     }
 
-    /// Config name for this action, used in warnings and `config show`.
     pub fn name(self) -> &'static str {
         ACTIONS
             .iter()
@@ -381,8 +322,6 @@ impl Action {
             Self::NextTab => ClientMessage::NextTab,
             Self::PrevTab => ClientMessage::PrevTab,
             Self::Zoom => ClientMessage::ZoomPane,
-            // `prefix W` opens a name/path prompt in the client instead of
-            // firing this directly, but keep a sensible default for completeness.
             Self::NewWorkspace => ClientMessage::NewWorkspace {
                 name: "workspace".into(),
                 root: None,
@@ -438,14 +377,12 @@ impl Action {
             Self::BreakPane => ClientMessage::BreakPane,
             Self::LayoutEven => ClientMessage::EqualizeLayout,
             Self::Detach | Self::Rename | Self::SidebarToggle => return None,
-            // M3b reserves these names without introducing their modes early.
             Self::Navigate
             | Self::CopyMode
             | Self::ScrollUp
             | Self::ScrollDown
             | Self::CommandCenter
             | Self::Attention => return None,
-            // Handled in `App`: these need snapshot context or a prompt.
             Self::CloseTab
             | Self::CloseWorkspace
             | Self::RenameTab
@@ -454,7 +391,6 @@ impl Action {
             | Self::ResizeMode
             | Self::WorktreeNew
             | Self::DisplayPanes => return None,
-            // Client-side only: they never reach the daemon.
             Self::ReloadConfig
             | Self::Settings
             | Self::PasteBuffer
@@ -475,7 +411,6 @@ struct FileConfig {
     session: Option<SessionSettings>,
     theme: Option<String>,
     mouse: Option<Section<MouseTable>>,
-    /// Bare `sidebar = true` (0.1 shape) or a `[sidebar]` table (#19).
     sidebar: Option<Section<SidebarTable>>,
     notify: Option<Section<NotifyTable>>,
     paste: Option<Section<PasteTable>>,
@@ -484,8 +419,6 @@ struct FileConfig {
     ui: Option<UiFile>,
     #[serde(default)]
     commands: Vec<ConfiguredCommand>,
-    /// Anything this version does not know: reported as a warning so typos
-    /// like `sidbar = true` do not silently do nothing.
     #[serde(flatten)]
     extra: HashMap<String, toml::Value>,
 }
@@ -501,8 +434,6 @@ struct UiFile {
     link_command: Option<String>,
 }
 
-/// A setting that accepts either a bare `key = true` boolean (the pre-0.2
-/// shape) or a `[key]` table. Both stay valid forever.
 #[derive(Debug, Deserialize)]
 #[serde(untagged)]
 enum Section<T> {
@@ -513,7 +444,6 @@ enum Section<T> {
 #[derive(Debug, Deserialize, Default)]
 struct MouseTable {
     enabled: Option<bool>,
-    /// Alias for `enabled`, matching the herdr naming (#12).
     capture: Option<bool>,
     copy_on_select: Option<bool>,
     scroll_lines: Option<i16>,
@@ -542,8 +472,6 @@ struct PasteTable {
     extra: HashMap<String, toml::Value>,
 }
 
-/// The `[sidebar]` table (#19). Every key is optional; a bare `sidebar = true`
-/// keeps working via the `Section` wrapper.
 #[derive(Debug, Deserialize, Default)]
 struct SidebarTable {
     show: Option<bool>,
@@ -556,7 +484,6 @@ struct SidebarTable {
     extra: HashMap<String, toml::Value>,
 }
 
-/// A binding value: one chord or a list of chords.
 #[derive(Debug, Deserialize)]
 #[serde(untagged)]
 enum Chords {
@@ -564,7 +491,6 @@ enum Chords {
     Many(Vec<String>),
 }
 
-// Test configs are written as plain strings.
 #[cfg(test)]
 impl From<&str> for Chords {
     fn from(value: &str) -> Self {
@@ -595,8 +521,6 @@ impl Default for Config {
             ("z", Action::Zoom),
             ("d", Action::Detach),
             ("r", Action::Rename),
-            // #17 took `w` for the workspace picker; next/prev cycling is on
-            // the global `alt+w` (prev stays unbound, remap `workspace_prev`).
             ("w", Action::WorkspacePicker),
             ("alt+w", Action::WorkspaceNext),
             ("g", Action::Goto),
@@ -608,7 +532,6 @@ impl Default for Config {
             ("[", Action::CopyMode),
             ("pageup", Action::ScrollUp),
             ("pagedown", Action::ScrollDown),
-            // #14 took `R` for rename_workspace, so reload is prefix+ctrl+r.
             ("prefix+ctrl+r", Action::ReloadConfig),
             ("s", Action::Settings),
             ("up", Action::FocusUp),
@@ -623,7 +546,6 @@ impl Default for Config {
             ("J", Action::ResizeDown),
             ("H", Action::ResizeLeft),
             ("L", Action::ResizeRight),
-            // Layout management (#14). move_tab_* and workspace_prev ship unbound.
             ("X", Action::CloseTab),
             ("T", Action::RenameTab),
             ("R", Action::RenameWorkspace),
@@ -643,7 +565,6 @@ impl Default for Config {
             ("I", Action::PasteImage),
             ("m", Action::MouseToggle),
             ("?", Action::Help),
-            // #14 took `o`/`O` for next/prev pane, so notification jump uses `N`.
             ("N", Action::NotificationJump),
             ("M", Action::NextMachine),
         ] {
@@ -652,7 +573,6 @@ impl Default for Config {
                 action,
             );
         }
-        // Digits 1–9 jump straight to that tab position.
         for index in 1..=9_u8 {
             bindings.insert(
                 parse_key_chord(&index.to_string()).expect("digit key is valid"),
@@ -685,7 +605,6 @@ impl Default for Config {
             status_right: vec![StatusWidget::Zoom, StatusWidget::Blocked],
             window_title: "Ködade · {workspace} · {tab}".into(),
             bindings,
-            // Defaults are all prefixed; global chords are opt-in per config.
             globals: HashMap::new(),
             commands: Vec::new(),
             command_bindings: HashMap::new(),
@@ -697,8 +616,6 @@ impl Default for Config {
 }
 
 impl Config {
-    /// Loads the config, printing any warnings. Never fails: a broken file
-    /// degrades to the defaults.
     pub fn load() -> Self {
         let config = match Self::load_checked() {
             Ok(config) => config,
@@ -713,8 +630,6 @@ impl Config {
         config
     }
 
-    /// Loads the config, reporting a missing-or-invalid TOML file as an error
-    /// so live reload (`prefix R`) can keep the previous config.
     pub fn load_checked() -> Result<Self, String> {
         let path = config_path();
         let Ok(source) = fs::read_to_string(&path) else {
@@ -745,8 +660,6 @@ impl Config {
                     } else {
                         &mut config.command_bindings
                     };
-                    // Built-in actions keep precedence; the warning makes an ignored
-                    // custom chord explicit rather than silently changing navigation.
                     if (binding.global && config.globals.contains_key(&binding.key))
                         || (!binding.global && config.bindings.contains_key(&binding.key))
                         || target.contains_key(&binding.key)
@@ -828,7 +741,6 @@ impl Config {
             None => {}
         }
         match file.sidebar {
-            // Pre-0.2 `sidebar = true` toggles visibility only.
             Some(Section::Enabled(show)) => config.sidebar = show,
             Some(Section::Table(table)) => {
                 config.sidebar = table.show.unwrap_or(config.sidebar);
@@ -844,7 +756,6 @@ impl Config {
                     }
                 }
                 if let Some(below) = table.auto_hide_below {
-                    // Out-of-range values are clamped to 0..=400 with a warning.
                     let clamped = below.clamp(0, SIDEBAR_AUTO_HIDE_MAX);
                     if clamped != below {
                         config.warnings.push(format!(
@@ -868,7 +779,6 @@ impl Config {
             None => {}
         }
         if let Some(right) = file.status.and_then(|status| status.right) {
-            // Unknown widget names warn and are skipped, keeping the rest.
             let mut widgets = Vec::new();
             for name in &right {
                 match StatusWidget::parse(name) {
@@ -889,7 +799,6 @@ impl Config {
             }
         }
         if let Some(keys) = file.keys {
-            // Sorted so warnings and overrides are deterministic.
             let mut entries = keys.iter().collect::<Vec<_>>();
             entries.sort_by_key(|(left, _)| *left);
             for (name, chords) in entries {
@@ -899,7 +808,6 @@ impl Config {
         config
     }
 
-    // Applies one `[keys]` entry: `prefix` or an action with one or more chords.
     fn apply_binding(&mut self, name: &str, chords: &Chords) {
         if name == "prefix" {
             match parse_binding(chords.list().first().copied().unwrap_or("")) {
@@ -913,7 +821,6 @@ impl Config {
             return;
         };
         let listed = chords.list();
-        // An empty array unbinds the action.
         if listed.is_empty() {
             self.bindings.retain(|_, mapped| *mapped != action);
             self.globals.retain(|_, mapped| *mapped != action);
@@ -929,11 +836,9 @@ impl Config {
                 }
             })
             .collect::<Vec<_>>();
-        // Every chord was rejected: keep the defaults rather than unbind.
         if parsed.is_empty() {
             return;
         }
-        // An override replaces the action's defaults, aliases included.
         self.bindings.retain(|_, mapped| *mapped != action);
         self.globals.retain(|_, mapped| *mapped != action);
         for binding in parsed {
@@ -942,7 +847,6 @@ impl Config {
             } else {
                 &mut self.bindings
             };
-            // Taking a chord away from another action is easy to do by accident.
             if let Some(displaced) = map.insert(binding.key, action) {
                 if displaced != action {
                     let chord = render_chord(binding.key);
@@ -955,7 +859,6 @@ impl Config {
         }
     }
 
-    // Reports every setting this version does not recognize.
     fn warn_unknown(&mut self, prefix: &str, extra: &HashMap<String, toml::Value>) {
         let mut names = extra.keys().cloned().collect::<Vec<_>>();
         names.sort();
@@ -965,7 +868,6 @@ impl Config {
         }
     }
 
-    /// Applies a theme name (`auto`, an alias, a built-in, or a user theme).
     pub fn set_theme(&mut self, name: &str) {
         self.theme = match name {
             "dark" => ThemeChoice::Dark,
@@ -976,25 +878,19 @@ impl Config {
         self.named_theme = Some(name.to_string());
     }
 
-    /// The configured theme name, as it appears in config.toml.
     pub fn theme_name(&self) -> &str {
         self.named_theme.as_deref().unwrap_or("auto")
     }
 
-    /// Every remappable action and its config name.
     pub fn actions() -> &'static [(&'static str, Action)] {
         ACTIONS
     }
 
-    /// Builds a config straight from TOML text, for tests in sibling modules.
     #[cfg(test)]
     pub(crate) fn from_toml_str(source: &str) -> Self {
         Self::from_file(toml::from_str(source).expect("valid test toml"))
     }
 
-    /// Chords bound to an action, rendered back to config text. Prefixed
-    /// chords render bare (`%`) unless they carry a modifier (`prefix+ctrl+x`);
-    /// global chords render as themselves (`ctrl+alt+v`).
     pub fn chords_for(&self, action: Action) -> Vec<String> {
         let mut chords = self
             .bindings
@@ -1019,7 +915,6 @@ impl Config {
         chords
     }
 
-    /// The effective config as TOML, for `kodade-cli config show`.
     pub fn to_toml(&self) -> String {
         let mut out = String::new();
         let _ = writeln!(out, "theme = {}", toml_string(self.theme_name()));
@@ -1083,12 +978,10 @@ impl Config {
         out
     }
 
-    /// Action bound to a key pressed after the prefix.
     pub fn action(&self, key: KeyEvent) -> Option<Action> {
         self.bindings.get(&normalize_key(key)).copied()
     }
 
-    /// Action bound to an unprefixed global chord.
     pub fn global_action(&self, key: KeyEvent) -> Option<Action> {
         self.globals.get(&normalize_key(key)).copied()
     }
@@ -1105,11 +998,8 @@ impl Config {
 
     pub fn resolve_theme(&self) -> Theme {
         match self.theme {
-            // `dark` / `light` alias to the Ködade built-ins.
             ThemeChoice::Dark => Theme::kodade_dark(),
             ThemeChoice::Light => Theme::kodade_light(),
-            // OSC 11 (terminal_background) runs only on `auto` — see #24. Every
-            // other arm resolves a fixed theme and never queries the terminal.
             ThemeChoice::Auto => terminal_background()
                 .as_deref()
                 .map(Theme::from_background)
@@ -1117,7 +1007,6 @@ impl Config {
             ThemeChoice::Named => self
                 .named_theme
                 .as_deref()
-                // Built-in names resolve before the user themes directory.
                 .and_then(|name| builtin_theme(name).or_else(|| load_user_theme(name)))
                 .unwrap_or_else(|| {
                     eprintln!("kodade-cli: warning: theme not found or invalid, using kodade-dark");
@@ -1127,7 +1016,6 @@ impl Config {
     }
 }
 
-/// Resolve one of the built-in theme names, ahead of the user themes dir.
 fn builtin_theme(name: &str) -> Option<Theme> {
     match name {
         "kodade-dark" => Some(Theme::kodade_dark()),
@@ -1137,15 +1025,12 @@ fn builtin_theme(name: &str) -> Option<Theme> {
     }
 }
 
-/// A parsed binding: the chord plus whether it fires without the prefix.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Binding {
     pub key: KeyEvent,
     pub global: bool,
 }
 
-/// Parses `[prefix+][ctrl+][alt+][shift+]key` in any modifier order. A chord
-/// with ctrl or alt and no explicit `prefix+` is global.
 pub fn parse_binding(value: &str) -> Result<Binding, String> {
     let whole = value.trim();
     let mut rest = whole;
@@ -1181,13 +1066,10 @@ pub fn parse_binding(value: &str) -> Result<Binding, String> {
     Ok(Binding { key, global })
 }
 
-/// Parses a chord that is always prefix-relative (the prefix key itself, and
-/// the built-in defaults).
 pub fn parse_key_chord(value: &str) -> Result<KeyEvent, String> {
     parse_binding(value).map(|binding| binding.key)
 }
 
-// Named keys, F1-F12, or a single character.
 fn key_code(key: &str, whole: &str) -> Result<KeyCode, String> {
     let lower = key.to_ascii_lowercase();
     Ok(match lower.as_str() {
@@ -1222,12 +1104,7 @@ fn key_code(key: &str, whole: &str) -> Result<KeyCode, String> {
     })
 }
 
-/// `shift+x` and `X` are the same binding: letters normalize to the uppercase
-/// character without SHIFT, so `l` and `L` stay distinct. Non-letters keep the
-/// SHIFT modifier because their unshifted character is a different key.
 pub fn normalize_key(mut key: KeyEvent) -> KeyEvent {
-    // Kitty-capable terminals report lock state even on unrelated keys.
-    // Bindings describe the resulting key and modifiers, not those lock LEDs.
     key.state.remove(
         crossterm::event::KeyEventState::NUM_LOCK | crossterm::event::KeyEventState::CAPS_LOCK,
     );
@@ -1240,7 +1117,6 @@ pub fn normalize_key(mut key: KeyEvent) -> KeyEvent {
     }
 }
 
-/// Platform default for `ui.link_command` (#12).
 pub fn default_link_command() -> &'static str {
     if cfg!(target_os = "macos") {
         "open"
@@ -1249,12 +1125,10 @@ pub fn default_link_command() -> &'static str {
     }
 }
 
-// Quotes a value for `config show`; chords include `"` and `\\`.
 fn toml_string(value: &str) -> String {
     format!("\"{}\"", value.replace('\\', "\\\\").replace('"', "\\\""))
 }
 
-/// Renders a chord back to config text (`ctrl+alt+v`, `F5`, `%`).
 pub fn render_chord(key: KeyEvent) -> String {
     let mut text = String::new();
     if key.modifiers.contains(KeyModifiers::CONTROL) {
@@ -1305,8 +1179,6 @@ struct ThemeFile {
     idle: String,
     tabbar_bg: String,
     status_bg: String,
-    // Expanded schema (#8). All optional so 10-field user themes keep loading;
-    // each falls back to an existing field (see `parse`).
     bg: Option<String>,
     surface: Option<String>,
     selection: Option<String>,
@@ -1319,8 +1191,6 @@ struct ThemeFile {
     ansi: Option<AnsiFile>,
 }
 
-/// The 16-entry `[ansi]` palette table (#8). Missing table or keys fall back to
-/// the standard xterm colors.
 #[derive(Debug, Clone, Deserialize, Default)]
 struct AnsiFile {
     black: Option<String>,
@@ -1343,7 +1213,6 @@ struct AnsiFile {
 
 #[derive(Debug, Clone)]
 pub struct Theme {
-    /// Kept for diagnostics and future theme listings.
     #[allow(dead_code, reason = "kept for diagnostics and future theme listings")]
     pub name: String,
     pub accent: Color,
@@ -1356,9 +1225,7 @@ pub struct Theme {
     pub idle: Color,
     pub tabbar_bg: Color,
     pub status_bg: Color,
-    // Expanded schema (#8).
     pub bg: Color,
-    /// Consumed by the colored-pane renderer (#7) / selection (#12); parsed now.
     #[allow(
         dead_code,
         reason = "parsed with the theme; the renderer does not read it yet"
@@ -1371,8 +1238,6 @@ pub struct Theme {
     pub tab_active_fg: Color,
     pub tab_active_bg: Color,
     pub sidebar_bg: Color,
-    /// Indexed ANSI palette, order: black..white then bright_black..bright_white.
-    /// Consumed by the colored-pane renderer (#7); parsed now so themes carry it.
     pub ansi: [Color; 16],
 }
 
@@ -1411,7 +1276,6 @@ impl Theme {
         let text = parse_hex_color(&raw.text)?;
         let tabbar_bg = parse_hex_color(&raw.tabbar_bg)?;
         let status_bg = parse_hex_color(&raw.status_bg)?;
-        // Optional field → parse if present, else the given fallback.
         let opt = |value: &Option<String>, fallback: Color| -> Result<Color, String> {
             match value {
                 Some(hex) => parse_hex_color(hex),
@@ -1455,7 +1319,6 @@ impl Theme {
     }
 }
 
-/// Standard xterm 16-color palette, used when a theme omits `[ansi]` keys.
 const XTERM_16: [(u8, u8, u8); 16] = [
     (0x00, 0x00, 0x00),
     (0x80, 0x00, 0x00),
@@ -1511,19 +1374,14 @@ fn config_dir() -> PathBuf {
         .join(CONFIG_DIR)
 }
 
-/// The config file the CLI reads and the settings overlay writes back to.
 pub fn config_path() -> PathBuf {
     config_dir().join("config.toml")
 }
 
-/// The client's own state file (first-attach hint, etc.); separate from the
-/// user-owned config so we never rewrite their config.toml (#6).
 pub fn state_path() -> PathBuf {
     config_dir().join("state")
 }
 
-/// Theme names offered by the settings overlay: `auto`, the built-ins, then
-/// every `*.toml` in the user themes directory.
 pub fn theme_names() -> Vec<String> {
     let mut names = vec![
         "auto".to_string(),
@@ -1577,7 +1435,6 @@ fn parse_rgb_color(value: &str) -> Result<Color, String> {
 }
 
 fn terminal_background() -> Option<String> {
-    // OSC 11 replies with `ESC ] 11 ; rgb:rrrr/gggg/bbbb BEL`. Query before the TUI enters raw mode.
     use std::{io::Read, os::fd::AsRawFd};
 
     crossterm::terminal::enable_raw_mode().ok()?;
@@ -1591,7 +1448,6 @@ fn terminal_background() -> Option<String> {
             events: libc::POLLIN,
             revents: 0,
         };
-        // SAFETY: pollfd is one initialized entry that outlives the call.
         if unsafe { libc::poll(&mut pollfd, 1, 100) } <= 0 {
             return None;
         }
@@ -1635,10 +1491,9 @@ mod tests {
         assert_eq!(theme.dim, Color::Rgb(0xA3, 0xA3, 0xA3));
         assert_eq!(theme.cursor, Color::Rgb(0xe2, 0xb8, 0x6e));
         assert_eq!(theme.tab_active_bg, Color::Rgb(0x29, 0x29, 0x29));
-        // ANSI table parsed, purple-free magenta slot.
         assert_eq!(theme.ansi[0], theme.bg);
-        assert_eq!(theme.ansi[2], Color::Rgb(0xa8, 0xc8, 0x7f)); // green
-        assert_eq!(theme.ansi[5], Color::Rgb(0xd9, 0x8a, 0x5b)); // "magenta"
+        assert_eq!(theme.ansi[2], Color::Rgb(0xa8, 0xc8, 0x7f));
+        assert_eq!(theme.ansi[5], Color::Rgb(0xd9, 0x8a, 0x5b));
         assert_eq!(theme.ansi[7], theme.text);
         assert_eq!(theme.ansi[8], theme.dim);
         assert_eq!(theme.ansi[15], Color::Rgb(0xFA, 0xFA, 0xFA));
@@ -1649,7 +1504,6 @@ mod tests {
 
     #[test]
     fn ten_field_theme_falls_back_for_optional_fields() {
-        // A legacy user theme with only the original 10 fields must still load.
         let source = "\
 name = \"legacy\"
 accent = \"#112233\"
@@ -1664,9 +1518,6 @@ tabbar_bg = \"#0a0b0c\"
 status_bg = \"#0d0e0f\"
 ";
         let theme = Theme::parse(source).expect("legacy theme loads");
-        // Fallbacks: bg→tabbar_bg, surface→status_bg, selection→border,
-        // cursor→accent, menu_bg→status_bg, menu_fg→text, tab_active_fg→accent,
-        // tab_active_bg→tabbar_bg, sidebar_bg→tabbar_bg.
         assert_eq!(theme.bg, theme.tabbar_bg);
         assert_eq!(theme.surface, theme.status_bg);
         assert_eq!(theme.selection, theme.border);
@@ -1676,7 +1527,6 @@ status_bg = \"#0d0e0f\"
         assert_eq!(theme.tab_active_fg, theme.accent);
         assert_eq!(theme.tab_active_bg, theme.tabbar_bg);
         assert_eq!(theme.sidebar_bg, theme.tabbar_bg);
-        // Missing [ansi] → standard xterm palette.
         assert_eq!(theme.ansi[1], Color::Rgb(0x80, 0x00, 0x00));
         assert_eq!(theme.ansi[9], Color::Rgb(0xff, 0x00, 0x00));
     }
@@ -1700,13 +1550,12 @@ status_bg = \"#0d0e0f\"
 red = \"#abcdef\"
 ";
         let theme = Theme::parse(source).expect("partial ansi loads");
-        assert_eq!(theme.ansi[1], Color::Rgb(0xab, 0xcd, 0xef)); // overridden
-        assert_eq!(theme.ansi[2], Color::Rgb(0x00, 0x80, 0x00)); // xterm default
+        assert_eq!(theme.ansi[1], Color::Rgb(0xab, 0xcd, 0xef));
+        assert_eq!(theme.ansi[2], Color::Rgb(0x00, 0x80, 0x00));
     }
 
     #[test]
     fn theme_names_alias_and_resolve_built_ins_first() {
-        // `dark`/`light` alias to the Ködade built-ins.
         let dark = Config::from_file(FileConfig {
             theme: Some("dark".into()),
             ..FileConfig::default()
@@ -1718,7 +1567,6 @@ red = \"#abcdef\"
             ..FileConfig::default()
         });
         assert_eq!(light.resolve_theme().name, "kodade-light");
-        // Explicit built-in names resolve without touching the user dir.
         assert_eq!(builtin_theme("kodade-light").unwrap().name, "kodade-light");
         assert_eq!(builtin_theme("tokyo-night").unwrap().name, "tokyo-night");
         assert!(builtin_theme("no-such-theme").is_none());
@@ -1732,8 +1580,6 @@ red = \"#abcdef\"
 
     #[test]
     fn osc11_query_guarded_to_auto_only() {
-        // #24: terminal_background() (OSC 11) must only run for `auto`. Named,
-        // dark, and light arms resolve fixed built-ins and never query.
         assert_eq!(Config::default().theme, ThemeChoice::Auto);
         for name in ["dark", "light", "kodade-dark", "tokyo-night"] {
             let config = Config::from_file(FileConfig {
@@ -1814,7 +1660,6 @@ red = \"#abcdef\"
 
     #[test]
     fn shift_normalizes_letters_but_not_other_keys() {
-        // `shift+x` is the same binding as `X`, and neither carries SHIFT.
         assert_eq!(parse_key_chord("shift+x"), parse_key_chord("X"));
         assert_eq!(
             parse_key_chord("shift+x"),
@@ -1824,12 +1669,10 @@ red = \"#abcdef\"
             parse_key_chord("ctrl+shift+l"),
             Ok(KeyEvent::new(KeyCode::Char('L'), KeyModifiers::CONTROL))
         );
-        // Non-letters keep SHIFT: their unshifted form is a different key.
         assert_eq!(
             parse_key_chord("shift+tab"),
             Ok(KeyEvent::new(KeyCode::Tab, KeyModifiers::SHIFT))
         );
-        // A terminal that reports SHIFT with an uppercase letter still matches.
         let defaults = Config::default();
         assert_eq!(
             defaults.action(KeyEvent::new(KeyCode::Char('L'), KeyModifiers::SHIFT)),
@@ -1859,7 +1702,6 @@ red = \"#abcdef\"
         assert!(!parse_binding("prefix+ctrl+alt+v").unwrap().global);
         assert!(!parse_binding("%").unwrap().global);
         assert!(!parse_binding("X").unwrap().global);
-        // Defaults are all prefixed; nothing fires without the prefix.
         assert_eq!(
             Config::default().global_action(parse_key_chord("ctrl+alt+v").unwrap()),
             None
@@ -1905,7 +1747,6 @@ command = "false"
 
     #[test]
     fn default_bindings_are_unique() {
-        // Catches two actions claiming the same default chord after a merge.
         let defaults = Config::default();
         let mut seen = Vec::new();
         for action in Config::actions().iter().map(|(_, action)| *action) {
@@ -1955,7 +1796,6 @@ command = "false"
                 "{chord}"
             );
         }
-        // move_tab_* and workspace_prev ship unbound but remain remappable.
         assert!(!config.bindings.values().any(|action| matches!(
             action,
             Action::MoveTabLeft | Action::MoveTabRight | Action::WorkspacePrev
@@ -1972,7 +1812,6 @@ command = "false"
             remapped.action(parse_key_chord("<").unwrap()),
             Some(Action::MoveTabLeft)
         );
-        // #20 grammar: a bare alt chord is global, so it fires without the prefix.
         assert_eq!(
             remapped.global_action(parse_key_chord("alt+w").unwrap()),
             Some(Action::WorkspacePrev)
@@ -1981,7 +1820,6 @@ command = "false"
             remapped.action(parse_key_chord("F3").unwrap()),
             Some(Action::SelectTabIndex(3))
         );
-        // The replaced default chord is gone; the other digits stay.
         assert_eq!(remapped.action(parse_key_chord("3").unwrap()), None);
         assert_eq!(
             remapped.action(parse_key_chord("4").unwrap()),
@@ -2019,7 +1857,6 @@ command = "false"
             Action::LayoutEven.message(),
             Some(ClientMessage::EqualizeLayout)
         );
-        // Prompt- and snapshot-driven actions are resolved by `App`.
         assert!(Action::CloseTab.message().is_none());
         assert!(Action::ResizeMode.message().is_none());
     }
@@ -2051,7 +1888,6 @@ command = "false"
             }),
             ..FileConfig::default()
         });
-        // Unknown widget names drop out; the rest keep their order.
         assert_eq!(
             file.status_right,
             vec![
@@ -2071,14 +1907,12 @@ command = "false"
             )
             .expect("config parses"),
         );
-        // `capture` is the herdr-compatible alias for `enabled`.
         assert!(!config.mouse);
         assert_eq!(config.scroll_lines, 7);
         assert!(!config.passthrough);
         assert!(config.clear_on_output);
         assert_eq!(config.link_command, "firefox");
         assert!(config.warnings.is_empty());
-        // Defaults, and `prefix m` toggles capture.
         let defaults = Config::default();
         assert_eq!(defaults.scroll_lines, 3);
         assert!(defaults.passthrough);
@@ -2114,7 +1948,6 @@ command = "false"
 
     #[test]
     fn binding_arrays_bind_prefixed_and_global_chords() {
-        // The issue's acceptance case: both fire, the second without the prefix.
         let config = Config::from_file(keys(vec![(
             "split_right",
             Chords::Many(vec!["%".into(), "ctrl+alt+v".into()]),
@@ -2127,7 +1960,6 @@ command = "false"
             config.global_action(parse_key_chord("ctrl+alt+v").unwrap()),
             Some(Action::SplitRight)
         );
-        // Not reachable through the prefix, and the prefixed chord is not global.
         assert_eq!(config.action(parse_key_chord("ctrl+alt+v").unwrap()), None);
         assert_eq!(config.global_action(parse_key_chord("%").unwrap()), None);
         assert_eq!(
@@ -2143,7 +1975,6 @@ command = "false"
             ("not_an_action", "z".into()),
         ]));
         assert_eq!(config.warnings.len(), 2);
-        // A rejected override leaves the default in place.
         assert_eq!(
             config.action(parse_key_chord("z").unwrap()),
             Some(Action::Zoom)
@@ -2152,13 +1983,11 @@ command = "false"
 
     #[test]
     fn sidebar_accepts_a_boolean_or_a_table_and_clamps_width() {
-        // Pre-0.2 alias: a bare boolean only toggles visibility.
         let alias = Config::from_file(
             toml::from_str::<FileConfig>("sidebar = false").expect("alias parses"),
         );
         assert!(!alias.sidebar);
         assert_eq!(alias.sidebar_width, SIDEBAR_WIDTH_DEFAULT);
-        // Table form with all keys; width clamps to 16–40.
         let table = Config::from_file(
             toml::from_str::<FileConfig>(
                 "[sidebar]\nshow = false\nwidth = 80\ncollapsed = \"hidden\"\nauto_hide_below = 60\nagents_panel = false\n",
@@ -2171,12 +2000,10 @@ command = "false"
         assert_eq!(table.sidebar_auto_hide_below, 60);
         assert!(!table.sidebar_agents_panel);
         assert!(table.warnings.is_empty());
-        // A too-small width clamps up to the minimum.
         let narrow = Config::from_file(
             toml::from_str::<FileConfig>("[sidebar]\nwidth = 4\n").expect("narrow parses"),
         );
         assert_eq!(narrow.sidebar_width, SIDEBAR_WIDTH_MIN);
-        // An out-of-range auto_hide_below clamps to 0..=400 with a warning.
         let wide = Config::from_file(
             toml::from_str::<FileConfig>("[sidebar]\nauto_hide_below = 9000\n")
                 .expect("wide parses"),
@@ -2188,12 +2015,10 @@ command = "false"
 
     #[test]
     fn mouse_accepts_a_boolean_or_a_table() {
-        // Pre-0.2 shape.
         let legacy = toml::from_str::<FileConfig>("mouse = false").expect("legacy config parses");
         let legacy = Config::from_file(legacy);
         assert!(!legacy.mouse);
         assert!(legacy.copy_on_select);
-        // Table shape with the new keys.
         let table = toml::from_str::<FileConfig>(
             "[mouse]\nenabled = true\ncopy_on_select = false\n\n[notify]\nenabled = false\n",
         )
@@ -2202,7 +2027,6 @@ command = "false"
         assert!(table.mouse);
         assert!(!table.copy_on_select);
         assert!(!table.notify);
-        // `notify = true` scalar also works.
         let scalar = Config::from_file(
             toml::from_str::<FileConfig>("notify = false").expect("scalar notify parses"),
         );
@@ -2215,7 +2039,6 @@ command = "false"
         assert_eq!(config.action(parse_key_chord("z").unwrap()), None);
         assert!(config.chords_for(Action::Zoom).is_empty());
         assert!(config.warnings.is_empty());
-        // All-invalid values are a typo, not an unbind: the default survives.
         let broken = Config::from_file(keys(vec![("zoom", "nope".into())]));
         assert_eq!(
             broken.action(parse_key_chord("z").unwrap()),
@@ -2225,7 +2048,6 @@ command = "false"
 
     #[test]
     fn taking_a_chord_from_another_action_warns() {
-        // The v0.1 docs example now displaces the settings menu.
         let config = Config::from_file(keys(vec![("split_right", "s".into())]));
         assert_eq!(
             config.warnings,
@@ -2252,7 +2074,6 @@ command = "false"
                 "unknown setting notify.enabld".to_string(),
             ]
         );
-        // The known settings keep their defaults.
         assert!(config.sidebar);
         assert!(config.copy_on_select);
     }
@@ -2267,7 +2088,6 @@ command = "false"
         assert!(toml_text.contains("[notify]"));
         assert!(toml_text.contains("prefix = \"ctrl+b\""));
         assert!(toml_text.contains("split_right = [\"%\"]"));
-        // Round-trips exactly: loading the printed config prints the same text.
         let file = toml::from_str::<FileConfig>(&toml_text).expect("effective config parses");
         let reloaded = Config::from_file(file);
         assert!(reloaded.warnings.is_empty(), "{:?}", reloaded.warnings);

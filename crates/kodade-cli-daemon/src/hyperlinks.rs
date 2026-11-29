@@ -1,6 +1,3 @@
-//! OSC 8 hyperlink cell ownership.  vt100 deliberately exposes no hyperlink
-//! state, so keep a small parallel grid whose mutations follow its controls.
-
 use kodade_cli_proto::LinkRange;
 use serde::{Deserialize, Serialize};
 use std::collections::VecDeque;
@@ -19,8 +16,6 @@ pub struct Tracker {
     uris: Vec<String>,
     normal: Grid,
     alternate: Grid,
-    /// Rows that vt100 retained from the normal grid. This mirrors its bounded
-    /// scrollback so a historical viewport never receives a URI from newer text.
     history: VecDeque<Vec<Option<u16>>>,
     history_capacity: usize,
     margins: [Option<(u16, u16)>; 2],
@@ -213,8 +208,6 @@ impl Tracker {
         let (rows, cols) = screen.size();
         let (rows, cols) = (rows.get(), cols.get());
         if self.normal.rows != rows || self.normal.cols != cols {
-            // vt100 can reflow or discard rows on resize. Without its exact
-            // row mapping, retaining a target could attach it to new text.
             self.normal = Grid {
                 rows,
                 cols,
@@ -286,8 +279,6 @@ impl Tracker {
                     } else {
                         &mut self.normal
                     };
-                    // vt100 clears the other half of a replaced wide glyph.
-                    // Clear its ownership too before assigning this glyph.
                     if screen
                         .cell(r, c)
                         .is_some_and(vt100::Cell::is_wide_continuation)

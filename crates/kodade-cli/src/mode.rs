@@ -6,13 +6,10 @@ pub const OSC52_LIMIT: usize = 100_000;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Cursor {
-    /// Absolute line index into the copy buffer (scrollback + screen).
     pub row: usize,
-    /// Character (not byte) column within that line.
     pub col: usize,
 }
 
-/// Selection shape: `v` char-wise, `V` line-wise, `ctrl+v` rectangular block.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SelectKind {
     Char,
@@ -20,15 +17,12 @@ pub enum SelectKind {
     Block,
 }
 
-/// An in-progress `/` or `?` search entry shown in the status bar.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Prompt {
     pub forward: bool,
     pub input: String,
 }
 
-/// A committed search: the lowercased needle, the direction it was entered in,
-/// and the line/column of every case-insensitive substring match.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Search {
     pub query: String,
@@ -36,7 +30,6 @@ pub struct Search {
     pub matches: Vec<Cursor>,
 }
 
-/// Character class for vi-style word motions.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Class {
     Space,
@@ -44,24 +37,18 @@ enum Class {
     Punct,
 }
 
-/// Copy mode over a pane's full history. Holds the joined scrollback + screen as
-/// plain lines and navigates them with a cursor in absolute line coordinates.
 #[derive(Debug, Clone)]
 pub struct CopyMode {
     pub pane: PaneId,
     pub lines: Vec<String>,
-    /// First visible line index (viewport offset).
     pub top: usize,
-    /// Visible height in rows; drives page / half-page / H-M-L motions.
     pub height: usize,
     pub cursor: Cursor,
     pub anchor: Option<Cursor>,
     pub select: SelectKind,
     pub search: Option<Search>,
     pub prompt: Option<Prompt>,
-    /// Set by a lone `g`; the next `g` jumps to the top.
     pub pending_g: bool,
-    /// Last full-history refresh, so the client can throttle refetches.
     pub refreshed_at: Instant,
 }
 
@@ -80,7 +67,6 @@ impl CopyMode {
             lines,
             top,
             height,
-            // Enter at the newest line, like tmux copy mode.
             cursor: Cursor { row: last, col: 0 },
             anchor: None,
             select: SelectKind::Char,
@@ -91,8 +77,6 @@ impl CopyMode {
         }
     }
 
-    /// Replace the buffer on a throttled refresh, keeping cursor and viewport
-    /// valid and recomputing search matches against the new text.
     pub fn refresh(&mut self, lines: Vec<String>, height: usize) {
         self.lines = if lines.is_empty() {
             vec![String::new()]
@@ -136,7 +120,6 @@ impl CopyMode {
         self.top = self.top.min(max_top);
     }
 
-    // Every motion clamps the cursor and keeps it in view.
     fn after_move(&mut self) {
         self.clamp();
         self.scroll_into_view();
@@ -150,8 +133,6 @@ impl CopyMode {
             .min(self.line_count().saturating_sub(1));
         self.after_move();
     }
-    /// Move the viewport without waiting for the cursor to reach its edge.
-    /// The cursor keeps its row within that viewport when possible.
     pub fn scroll_viewport(&mut self, delta: isize) {
         let relative_row = self.cursor.row.saturating_sub(self.top);
         let max_top = self.line_count().saturating_sub(self.height);
@@ -215,7 +196,6 @@ impl CopyMode {
         self.cursor.row = (self.top + self.height - 1).min(self.line_count().saturating_sub(1));
         self.after_move();
     }
-    /// `{` / `}`: jump to the previous / next blank line.
     pub fn paragraph(&mut self, forward: bool) {
         let row = if forward {
             ((self.cursor.row + 1)..self.line_count())
@@ -231,14 +211,11 @@ impl CopyMode {
         self.after_move();
     }
 
-    // --- word motions -------------------------------------------------------
-
     fn char_at(&self, p: Cursor) -> Option<char> {
         self.line(p.row).chars().nth(p.col)
     }
     fn class_at(&self, p: Cursor, big: bool) -> Class {
         match self.char_at(p) {
-            // Past the last char is the line break, treated as whitespace.
             None => Class::Space,
             Some(c) if c.is_whitespace() => Class::Space,
             Some(_) if big => Class::Word,
@@ -338,9 +315,6 @@ impl CopyMode {
         self.after_move();
     }
 
-    // --- search -------------------------------------------------------------
-
-    /// Recompute case-insensitive substring matches for `query`.
     pub fn set_search(&mut self, query: &str, forward: bool) {
         if query.is_empty() {
             self.search = None;
@@ -364,7 +338,6 @@ impl CopyMode {
             matches,
         });
     }
-    /// Jump to the nearest match in `forward` direction, wrapping around.
     pub fn search_jump(&mut self, forward: bool) {
         let Some(search) = &self.search else { return };
         if search.matches.is_empty() {
@@ -394,9 +367,6 @@ impl CopyMode {
         self.search = None;
     }
 
-    // --- selection ----------------------------------------------------------
-
-    /// Selected columns `[start, end)` on `row`, or `None` when unselected.
     pub fn selection_span(&self, row: usize) -> Option<(usize, usize)> {
         let anchor = self.anchor?;
         let (start, end) = ordered(anchor, self.cursor);
@@ -418,7 +388,6 @@ impl CopyMode {
         })
     }
 
-    /// Match column ranges on `row`, for highlighting.
     pub fn search_spans(&self, row: usize) -> Vec<(usize, usize)> {
         let Some(search) = &self.search else {
             return Vec::new();
@@ -432,7 +401,6 @@ impl CopyMode {
             .collect()
     }
 
-    /// Text to yank: the selection if one is active, else the current line.
     pub fn yank_text(&self) -> String {
         let Some(anchor) = self.anchor else {
             return self.cur_line().to_string();
@@ -476,8 +444,6 @@ impl CopyMode {
     }
 }
 
-/// Split terminal `contents` into lines, guaranteeing at least one row. Shared
-/// with mouse selection (#12) so screen coordinates map the same way.
 pub fn grid(contents: &str) -> Vec<&str> {
     let lines = contents.lines().collect::<Vec<_>>();
     if lines.is_empty() {
@@ -487,7 +453,6 @@ pub fn grid(contents: &str) -> Vec<&str> {
     }
 }
 
-/// Order two cursors so the first is at or before the second.
 fn ordered(a: Cursor, b: Cursor) -> (Cursor, Cursor) {
     if (a.row, a.col) <= (b.row, b.col) {
         (a, b)
@@ -544,16 +509,11 @@ pub enum MenuAction {
     Rename,
     Zoom,
     Close,
-    /// Pane → its own tab (#14).
     BreakToTab,
-    /// Reset split ratios in the pane's tab (#14).
     Equalize,
-    /// Reorder a tab (#14).
     MoveLeft,
     MoveRight,
-    /// Open the help overlay (#6); present on every target.
     Help,
-    /// Cycle a workspace's sidebar swatch through the preset colors (#19).
     Color,
 }
 #[derive(Debug, Clone)]
@@ -602,11 +562,8 @@ impl Menu {
     }
 }
 
-/// Fixed context-menu width; labels like `Split right` fit within it.
 pub const MENU_WIDTH: u16 = 14;
 
-/// Left edge of the menu, flipped left of the click when it would clip the
-/// right screen edge (#24). Render and hit-test share this so they agree.
 pub fn menu_origin_x(x: u16, area_width: u16) -> u16 {
     if x.saturating_add(MENU_WIDTH) > area_width {
         x.saturating_sub(MENU_WIDTH)
@@ -659,7 +616,6 @@ mod tests {
 
     #[test]
     fn word_motions_handle_punctuation_and_spaces() {
-        // "foo   bar.baz" — w stops at bar, then '.', then baz; b walks back.
         let mut cm = copy(&["foo   bar.baz"], 4);
         cm.cursor = Cursor { row: 0, col: 0 };
         cm.next_word(false);
@@ -722,7 +678,6 @@ mod tests {
         cm.set_search("needle", true);
         cm.search_jump(true);
         assert_eq!(cm.cursor.row, 2900);
-        // The viewport followed the cursor 2900 lines back.
         assert!(cm.top <= 2900 && 2900 < cm.top + cm.height);
     }
     #[test]
@@ -744,9 +699,7 @@ mod tests {
 
     #[test]
     fn menu_flips_left_near_the_right_edge() {
-        // With room to the right the menu opens at the click column.
         assert_eq!(menu_origin_x(3, 80), 3);
-        // x + 14 past the edge flips the menu left of the click.
         assert_eq!(menu_origin_x(70, 80), 56);
         let menu = Menu {
             target: MenuTarget::Pane(PaneId(1)),
@@ -754,7 +707,6 @@ mod tests {
             y: 4,
             selected: 0,
         };
-        // Hit-testing agrees with the flipped origin (56..70), not 70..84.
         assert_eq!(menu_hit(&menu, 57, 4, 80), Some(0));
         assert_eq!(menu_hit(&menu, 71, 4, 80), None);
     }

@@ -1,10 +1,3 @@
-//! The binding table rendered four ways.
-//!
-//! `help_table(config)` is the single source of truth for the help overlay
-//! (`prefix ?`), the status-bar prefix hint, the `kodade-cli keys` command, and
-//! the `docs/CONFIG.md` key table. Everything here is pure so it can be
-//! unit-tested without a terminal.
-
 use std::fmt::Write as _;
 
 use crate::{
@@ -12,7 +5,6 @@ use crate::{
     overlay::{Overlay, OverlayRow, OverlayTarget},
 };
 
-/// A named section of the binding table.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Group {
     Panes,
@@ -23,7 +15,6 @@ pub enum Group {
 }
 
 impl Group {
-    /// Display order and membership; every action lands in exactly one group.
     pub const ORDER: &'static [Group] = &[
         Group::Panes,
         Group::Tabs,
@@ -43,8 +34,6 @@ impl Group {
     }
 }
 
-/// One action row: its config name, a human label, the chords bound to it now,
-/// and whether any of those chords fire without the prefix.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct HelpRow {
     pub action: &'static str,
@@ -53,15 +42,12 @@ pub struct HelpRow {
     pub global: bool,
 }
 
-/// A group with its rows, in display order.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct HelpGroup {
     pub group: Group,
     pub rows: Vec<HelpRow>,
 }
 
-/// The whole binding table for `config`, grouped and ordered. Single source for
-/// the overlay, the status hint, the `keys` command, and the docs table.
 pub fn help_table(config: &Config) -> Vec<HelpGroup> {
     Group::ORDER
         .iter()
@@ -85,15 +71,10 @@ pub fn help_table(config: &Config) -> Vec<HelpGroup> {
         .collect()
 }
 
-/// A chord rendered by `chords_for` fires on its own when it carries a modifier
-/// and is not written `prefix+…`. Prefixed chords are either bare (`%`) or
-/// carry the `prefix+` marker, so this never mistakes one for a global chord.
 fn is_global(chord: &str) -> bool {
     !chord.starts_with("prefix+") && (chord.contains("ctrl+") || chord.contains("alt+"))
 }
 
-/// Chords joined for display; global chords are marked so the prefix hint and
-/// the overlay make clear they fire on their own.
 fn joined(row: &HelpRow) -> String {
     if row.chords.is_empty() {
         return "unbound".to_string();
@@ -111,21 +92,13 @@ fn joined(row: &HelpRow) -> String {
         .join(", ")
 }
 
-// --- overlay ---------------------------------------------------------------
-
-/// The help overlay plus the full row set, so filtering can rebuild the view
-/// without re-reading the config.
 pub struct HelpOverlay {
-    /// Every row including group headers, shown when the filter is empty.
     full: Vec<OverlayRow>,
-    /// Action rows only, paired with a lowercase search key.
     entries: Vec<(String, OverlayRow)>,
     pub overlay: Overlay,
 }
 
 impl HelpOverlay {
-    /// Rebuilds the visible rows from the current filter text and keeps the
-    /// selection in range.
     pub fn apply_filter(&mut self) {
         let query = self.overlay.filter.clone().unwrap_or_default();
         self.overlay.rows = if query.is_empty() {
@@ -145,8 +118,6 @@ impl HelpOverlay {
     }
 }
 
-/// Builds the help overlay for `config`: a filter line, one dim header per
-/// group, and an action row per binding.
 pub fn overlay(config: &Config) -> HelpOverlay {
     let mut full = Vec::new();
     let mut entries = Vec::new();
@@ -179,10 +150,6 @@ pub fn overlay(config: &Config) -> HelpOverlay {
     }
 }
 
-// --- status hint -----------------------------------------------------------
-
-/// Actions the prefix hint advertises, in the order they appear. The hint shows
-/// the first chord of each, up to twelve, so the status bar stays one line.
 const HINT_ACTIONS: &[Action] = &[
     Action::SplitRight,
     Action::SplitDown,
@@ -199,7 +166,6 @@ const HINT_ACTIONS: &[Action] = &[
     Action::Help,
 ];
 
-/// The prefix hint chords, generated from the live bindings (`% " c x z …`).
 pub fn prefix_hint(config: &Config) -> String {
     HINT_ACTIONS
         .iter()
@@ -215,8 +181,6 @@ pub fn prefix_hint(config: &Config) -> String {
         .join(" ")
 }
 
-/// The first-attach nudge (`ctrl+b ? for help`), rendered from the actual
-/// prefix and the current help chord so a remap shows through.
 pub fn attach_hint(config: &Config) -> String {
     let prefix = crate::config::render_chord(config.prefix);
     let help_chord = config
@@ -228,9 +192,6 @@ pub fn attach_hint(config: &Config) -> String {
     format!("{prefix} {help_chord} for help")
 }
 
-// --- keys command ----------------------------------------------------------
-
-/// The binding table as aligned text for `kodade-cli keys`.
 pub fn keys_text(config: &Config) -> String {
     let table = help_table(config);
     let width = table
@@ -250,7 +211,6 @@ pub fn keys_text(config: &Config) -> String {
         }
         out.push('\n');
     }
-    // Drop the trailing blank line.
     while out.ends_with('\n') {
         out.pop();
     }
@@ -258,7 +218,6 @@ pub fn keys_text(config: &Config) -> String {
     out
 }
 
-/// The binding table as a JSON array for `kodade-cli keys --json`.
 pub fn keys_json(config: &Config) -> String {
     let rows = help_table(config)
         .into_iter()
@@ -285,12 +244,6 @@ struct KeyEntry {
     global: bool,
 }
 
-// --- docs table ------------------------------------------------------------
-
-/// The Markdown key table embedded in `docs/CONFIG.md` between the
-/// `<!-- keys:start -->` / `<!-- keys:end -->` markers. Generated from
-/// `help_table` so the docs never drift from the code; a test asserts the two
-/// stay in sync.
 #[cfg(test)]
 pub fn markdown_table(config: &Config) -> String {
     let mut out = String::from("| Action name | Default |\n|---|---|\n");
@@ -311,10 +264,6 @@ pub fn markdown_table(config: &Config) -> String {
     out
 }
 
-// --- first-attach state ----------------------------------------------------
-
-/// Whether the help overlay has been opened before, per the state file. A
-/// missing or invalid file reads as "not seen" so the hint shows once.
 pub fn state_seen() -> bool {
     seen_at(&crate::config::state_path())
 }
@@ -327,8 +276,6 @@ fn seen_at(path: &std::path::Path) -> bool {
         .unwrap_or(false)
 }
 
-/// Records that help has been opened. Best-effort: a write failure is ignored,
-/// so the worst case is the hint showing again next time.
 pub fn mark_seen() {
     write_seen(&crate::config::state_path());
 }
@@ -337,8 +284,6 @@ fn write_seen(path: &std::path::Path) {
     if let Some(parent) = path.parent() {
         let _ = std::fs::create_dir_all(parent);
     }
-    // Merge into the existing state file so sidebar collapse state (#19) and any
-    // other keys survive; only `help_seen` is touched here.
     let mut table = std::fs::read_to_string(path)
         .ok()
         .and_then(|source| source.parse::<toml::Table>().ok())
@@ -349,9 +294,6 @@ fn write_seen(path: &std::path::Path) {
     }
 }
 
-// --- action metadata -------------------------------------------------------
-
-// The group an action belongs to in the help table.
 fn group_of(action: Action) -> Group {
     use Action::*;
     match action {
@@ -370,7 +312,6 @@ fn group_of(action: Action) -> Group {
     }
 }
 
-// A human-readable label for an action, shown in the overlay and `keys`.
 fn label_of(action: Action) -> String {
     use Action::*;
     match action {
@@ -439,7 +380,6 @@ mod tests {
     use crate::config::Config;
 
     fn remapped() -> Config {
-        // A config that overrides split_right to a global chord and remaps help.
         let toml = r#"
 [keys]
 split_right = ["ctrl+alt+v"]
@@ -458,14 +398,12 @@ help = ["F1"]
             .expect("split_right present");
         assert_eq!(split.chords, vec!["ctrl+alt+v".to_string()]);
         assert!(split.global);
-        // The default `%` is gone.
         assert!(!split.chords.iter().any(|chord| chord == "%"));
     }
 
     #[test]
     fn attach_hint_tracks_the_prefix() {
         assert_eq!(attach_hint(&Config::default()), "ctrl+b ? for help");
-        // Remapping the prefix changes the first-attach hint.
         let config = Config::from_toml_str("[keys]\nprefix = \"ctrl+space\"\n");
         assert_eq!(attach_hint(&config), "ctrl+space ? for help");
     }
@@ -474,10 +412,8 @@ help = ["F1"]
     fn prefix_hint_tracks_the_bindings() {
         let default = prefix_hint(&Config::default());
         assert!(default.starts_with("% \" c x z"));
-        // Remapping split_right to a global chord changes the hint.
         let hint = prefix_hint(&remapped());
         assert!(hint.starts_with("ctrl+alt+v"));
-        // At most twelve chords.
         assert!(default.split(' ').count() <= 12);
     }
 
@@ -489,7 +425,6 @@ help = ["F1"]
         let actions = Config::actions().len();
         assert_eq!(state.overlay.rows.len(), headers + actions);
         assert_eq!(state.entries.len(), actions);
-        // Filtering to a needle drops the headers and keeps only matches.
         let mut state = state;
         state.overlay.filter = Some("workspace".into());
         state.apply_filter();
@@ -526,11 +461,9 @@ help = ["F1"]
         let dir = std::env::temp_dir().join("kodade-cli-help-state");
         let _ = std::fs::remove_dir_all(&dir);
         let path = dir.join("state");
-        // Missing file reads as not seen.
         assert!(!seen_at(&path));
         write_seen(&path);
         assert!(seen_at(&path));
-        // Invalid TOML also reads as not seen instead of erroring.
         std::fs::write(&path, "not = valid = toml").expect("write junk");
         assert!(!seen_at(&path));
     }
