@@ -22,14 +22,20 @@ pub struct Viewport {
     pub rows: u16,
     pub compact: bool,
     pub colors: Option<kodade_cli_proto::TerminalColors>,
+    pub cell_pixels: Option<kodade_cli_proto::CellPixels>,
 }
 
 impl Viewport {
     pub(crate) fn apply(&mut self, message: &ClientMessage) {
         match message {
-            ClientMessage::Resize { cols, rows } => {
+            ClientMessage::Resize {
+                cols,
+                rows,
+                cell_pixels,
+            } => {
                 self.cols = *cols;
                 self.rows = *rows;
+                self.cell_pixels = cell_pixels.or(self.cell_pixels);
             }
             ClientMessage::SetCompactView { enabled } => self.compact = *enabled,
             ClientMessage::SetTerminalColors { colors } => self.colors = colors.clone(),
@@ -77,7 +83,7 @@ pub fn spawn(
                                 while let Ok(message) = commands.try_recv() {
                                     viewport.apply(&message);
                                 }
-                                connection.writer.write_all(&encode(&ClientMessage::Resize { cols: viewport.cols, rows: viewport.rows })?).await?;
+                                connection.writer.write_all(&encode(&ClientMessage::Resize { cols: viewport.cols, rows: viewport.rows, cell_pixels: viewport.cell_pixels })?).await?;
                                 connection.writer.write_all(&encode(&ClientMessage::SetCompactView { enabled: viewport.compact })?).await?;
                                 connection.writer.write_all(&encode(&ClientMessage::SetTerminalColors { colors: viewport.colors.clone() })?).await?;
                                 Update::EndpointConnected { session, socket: socket.clone() }
@@ -136,6 +142,7 @@ async fn reconnect(
                     cols: viewport.cols,
                     rows: viewport.rows,
                     version: PROTOCOL_VERSION,
+                    cell_pixels: viewport.cell_pixels,
                 })?)
                 .await;
             let session = loop {
@@ -318,6 +325,7 @@ mod tests {
             rows: 30,
             compact: false,
             colors: None,
+            cell_pixels: None,
         };
         for _ in 0..2 {
             let (_connection, _, pending) = reconnect(&path, &viewport, &view).await.unwrap();
@@ -437,6 +445,7 @@ mod tests {
             rows: 30,
             compact: false,
             colors: None,
+            cell_pixels: None,
         };
         let (_connection, _, pending) = reconnect(&path, &viewport, &view).await.unwrap();
         assert_eq!(pending.len(), 1);
@@ -501,6 +510,7 @@ mod tests {
                     rows: 30,
                     compact: false,
                     colors: None,
+                    cell_pixels: None,
                 };
                 let view = crate::reconnect_view::View::default();
                 let result = tokio::time::timeout(

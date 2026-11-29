@@ -7,8 +7,9 @@ use crossterm::{
     execute,
 };
 use kodade_cli_proto::{
-    AgentStateKind, ClientMessage, Direction, KeyboardModes, LayoutSnapshot, Notification, PaneId,
-    Screen, ServerMessage, SidebarTabInfo, SplitAxis, WorkspaceId, WorkspaceInfo,
+    AgentStateKind, CellPixels, ClientMessage, Direction, KeyboardModes, LayoutSnapshot,
+    Notification, PaneId, Screen, ServerMessage, SidebarTabInfo, SplitAxis, WorkspaceId,
+    WorkspaceInfo,
 };
 use ratatui::{backend::CrosstermBackend, layout::Rect, style::Color, Frame, Terminal};
 #[cfg(test)]
@@ -172,6 +173,11 @@ pub struct App {
 
 const FLASH: Duration = Duration::from_secs(1);
 const SIDEBAR_HINT: Duration = Duration::from_secs(3);
+
+pub(crate) fn terminal_cell_pixels() -> Option<CellPixels> {
+    let size = crossterm::terminal::window_size().ok()?;
+    CellPixels::from_window(size.columns, size.rows, size.width, size.height)
+}
 
 fn welcome_overlay() -> Overlay {
     Overlay::new(
@@ -917,6 +923,7 @@ impl App {
                         ClientMessage::Resize {
                             cols: self.pane_cols(size.width),
                             rows: size.height,
+                            cell_pixels: terminal_cell_pixels(),
                         },
                     )?;
                     self.endpoint_contexts
@@ -1017,6 +1024,7 @@ impl App {
                         &ClientMessage::Resize {
                             cols: pane_cols,
                             rows,
+                            cell_pixels: terminal_cell_pixels(),
                         },
                     )
                     .await?;
@@ -2328,6 +2336,7 @@ impl App {
             &ClientMessage::Resize {
                 cols: self.pane_cols(size.width),
                 rows: size.height,
+                cell_pixels: terminal_cell_pixels(),
             },
         )
         .await?;

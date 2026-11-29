@@ -1456,6 +1456,7 @@ async fn tui(
             cols: state.pane_cols(cols),
             rows,
             version: PROTOCOL_VERSION,
+            cell_pixels: app::terminal_cell_pixels(),
         })?)
         .await?;
     tokio::time::timeout(Duration::from_secs(10), handshake(&mut lines, &mut state))
@@ -1509,6 +1510,7 @@ async fn tui(
             rows,
             compact: state.compact_enabled(cols),
             colors: state.theme_colors(),
+            cell_pixels: app::terminal_cell_pixels(),
         },
         router.updates(endpoints::EndpointId::Local, tx.clone()),
         command_rx,

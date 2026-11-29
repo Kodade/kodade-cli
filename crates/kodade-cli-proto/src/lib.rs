@@ -254,6 +254,25 @@ pub struct TerminalColors {
     pub palette: [[u8; 3]; 16],
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CellPixels {
+    pub width: u16,
+    pub height: u16,
+}
+
+impl CellPixels {
+    pub fn from_window(cols: u16, rows: u16, width: u16, height: u16) -> Option<Self> {
+        if cols == 0 || rows == 0 {
+            return None;
+        }
+        let cell = Self {
+            width: width / cols,
+            height: height / rows,
+        };
+        (cell.width > 0 && cell.height > 0).then_some(cell)
+    }
+}
+
 pub fn standard_xterm_rgb(index: u8) -> Option<[u8; 3]> {
     match index {
         16..=231 => {
@@ -283,6 +302,8 @@ pub enum ClientMessage {
         rows: u16,
         #[serde(default)]
         version: u32,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        cell_pixels: Option<CellPixels>,
     },
     Input {
         bytes: Vec<u8>,
@@ -290,6 +311,8 @@ pub enum ClientMessage {
     Resize {
         cols: u16,
         rows: u16,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        cell_pixels: Option<CellPixels>,
     },
     SetCompactView {
         enabled: bool,
@@ -1215,8 +1238,52 @@ mod tests {
                 cols: 80,
                 rows: 24,
                 version: 0,
+                cell_pixels: None,
             }
         );
+    }
+
+    #[test]
+    fn cell_pixels_round_trip_and_default_to_absent() {
+        let resize: ClientMessage =
+            decode(br#"{"Resize":{"cols":80,"rows":24}}"#).expect("legacy resize decodes");
+        assert_eq!(
+            resize,
+            ClientMessage::Resize {
+                cols: 80,
+                rows: 24,
+                cell_pixels: None,
+            }
+        );
+        assert_eq!(
+            encode(&resize).unwrap(),
+            b"{\"Resize\":{\"cols\":80,\"rows\":24}}\n"
+        );
+        let sized = ClientMessage::Resize {
+            cols: 80,
+            rows: 24,
+            cell_pixels: Some(CellPixels {
+                width: 10,
+                height: 20,
+            }),
+        };
+        assert_eq!(
+            decode::<ClientMessage>(&encode(&sized).unwrap()).unwrap(),
+            sized
+        );
+    }
+
+    #[test]
+    fn cell_pixels_come_from_a_reported_window_size_only() {
+        assert_eq!(
+            CellPixels::from_window(80, 24, 800, 480),
+            Some(CellPixels {
+                width: 10,
+                height: 20,
+            })
+        );
+        assert_eq!(CellPixels::from_window(80, 24, 0, 0), None);
+        assert_eq!(CellPixels::from_window(0, 0, 800, 480), None);
     }
 
     #[test]
@@ -1252,9 +1319,14 @@ mod tests {
                 cols: 80,
                 rows: 24,
                 version: PROTOCOL_VERSION,
+                cell_pixels: None,
             },
             ClientMessage::Input { bytes: vec![1] },
-            ClientMessage::Resize { cols: 80, rows: 24 },
+            ClientMessage::Resize {
+                cols: 80,
+                rows: 24,
+                cell_pixels: None,
+            },
             ClientMessage::SetCompactView { enabled: true },
             ClientMessage::SetTerminalColors {
                 colors: Some(TerminalColors {

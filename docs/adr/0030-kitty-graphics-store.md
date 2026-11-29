@@ -2,7 +2,7 @@
 
 - Status: Accepted
 - Date: 2026-11-29
-- Code: `crates/kodade-cli-daemon/src/graphics.rs` (`Store`, the APC/placeholder observer, handoff serialization, `place`/transmit handling), `crates/kodade-cli-daemon/src/terminal_modes.rs`
+- Code: `crates/kodade-cli-daemon/src/graphics.rs` (`Store`, the APC/placeholder observer, handoff serialization, `place`/transmit handling), `crates/kodade-cli-daemon/src/terminal_modes.rs`, `crates/kodade-cli-daemon/src/lib.rs` (`Session::set_cell_pixels`), `crates/kodade-cli-proto/src/lib.rs` (`CellPixels`), `crates/kodade-cli/src/app.rs` (`terminal_cell_pixels`)
 
 ## Context
 Graphics escape commands must not reach the host terminal, and the terminal that
@@ -40,12 +40,18 @@ not model Kitty's protocol, so the store watches the byte stream next to it.
 - The JSON handoff format cannot encode tuple map keys, so the store stays
   optimized for terminal updates and serializes its sparse virtual grid as
   explicit rows.
-- PTY cell pixel size is unspecified. When the column or row count is
-  automatic, 8x16 pixel cells are used consistently and the crop's aspect ratio
-  is preserved. The 8x16 default is tracked as a `comment-debt` issue.
+- Cell pixel size comes from the attached client. `Hello` and `Resize` carry an
+  optional `cell_pixels`, computed by the client from the terminal's reported
+  window size (`TIOCGWINSZ`/XTWINOPS pixels divided by cells). The session keeps
+  the last reported size and applies it to every pane's store, including panes
+  opened later, and the store carries it across a live handoff. A client that
+  reports nothing, or a zero dimension, leaves `FALLBACK_CELL_PIXELS` (8x16) in
+  place. The same size sizes automatic column or row counts, preserving the
+  crop's aspect ratio, and bounds the `X`/`Y` pixel offsets.
 
 ## Consequences
 Forwarding the commands, using the codepoint instead of the table index, or
 replacing image data before validating the placement breaks images after
 scrollback, resize, erase or a rejected transfer. The store's unit tests for
-relative placements, erase, resize and handoff round-trips guard this.
+relative placements, erase, resize and handoff round-trips guard this, and
+`automatic_dimensions_follow_the_reported_cell_pixel_size` guards a non-8x16 cell.
