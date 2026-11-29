@@ -1,9 +1,3 @@
-//! Attached-client state and event handling.
-//!
-//! `App` owns everything the TUI needs between frames so `main.rs` stays a
-//! clap dispatcher. New modes hook in by adding a field plus a branch in
-//! `handle_key` / `handle_mouse`.
-
 use anyhow::{anyhow, Result};
 use crossterm::{
     event::{
@@ -58,78 +52,52 @@ impl CenterOverlay {
     }
 }
 
-/// Two left clicks on the same cell inside this window are a double click (#12).
 const MULTI_CLICK: Duration = Duration::from_millis(400);
 
-/// The 8 preset swatch colors the right-click `Color…` menu cycles through (#19).
 const WORKSPACE_COLORS: [&str; 8] = [
     "#e7a33b", "#d95b5b", "#a8c87f", "#7aa2f7", "#bb9af7", "#7dcfff", "#e0af68", "#9ece6a",
 ];
 
-/// How long a status-bar note stays up.
 const NOTE_TTL: Duration = Duration::from_secs(5);
-/// Pace a multi-chunk paste so the socket writer does not flood the daemon.
 const PASTE_CHUNK_GAP: Duration = Duration::from_millis(5);
-/// Notification toasts linger a little longer than ordinary notes (#10).
 const TOAST_TTL: Duration = Duration::from_secs(6);
 
 type Term = Terminal<CrosstermBackend<std::io::Stdout>>;
 
-/// Server messages the attached client acts on; the reader task drops the rest.
 pub enum Update {
-    Clipboard {
-        pane: PaneId,
-        text: String,
-    },
+    Clipboard { pane: PaneId, text: String },
     RequestError(String),
     Layout(LayoutSnapshot),
     Session(String),
     Notification(Notification),
-    /// `session rename` moved the daemon's socket; the client follows it so
-    /// one-shot requests (copy mode's `ReadPane`) keep working (#16).
-    SessionRenamed {
-        name: String,
-        socket: PathBuf,
-    },
-    /// A background endpoint failed. The selected local endpoint stays live.
-    EndpointFailed {
-        reason: String,
-    },
-    EndpointConnected {
-        session: String,
-        socket: PathBuf,
-    },
+    SessionRenamed { name: String, socket: PathBuf },
+    EndpointFailed { reason: String },
+    EndpointConnected { session: String, socket: PathBuf },
 }
 
-/// What the event loop should do after handling an event.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Flow {
     Continue,
     Detach,
 }
 
-/// A yes/no prompt shown in the status bar; `y` sends `on_yes`, anything else cancels.
 struct Confirm {
     message: String,
     on_yes: ClientMessage,
 }
 
-/// A status-bar note (or notification toast) and how it is drawn.
 struct Note {
     text: String,
     expiry: Instant,
     color: Color,
 }
 
-/// An in-progress border drag started by a left mouse press.
 struct DragState {
     direction: Direction,
     vertical: bool,
     last: u16,
 }
 
-/// A press belongs to the pane and endpoint that received it even if mouse
-/// focus changes before crossterm reports its release.
 #[derive(Clone)]
 struct ForwardedKey {
     endpoint: EndpointId,
@@ -141,8 +109,6 @@ pub struct App {
     graphics: crate::graphics::Renderer,
     image_clipboard: crate::image_paste::Clipboard,
     layout: Option<LayoutSnapshot>,
-    /// Per-machine snapshots stay available while a disconnected endpoint
-    /// reconnects. The canvas always renders the selected endpoint only.
     endpoint_layouts: BTreeMap<EndpointId, LayoutSnapshot>,
     endpoint_labels: BTreeMap<EndpointId, String>,
     endpoints: Manager,
@@ -155,88 +121,45 @@ pub struct App {
     prefix: bool,
     forwarded_keys: HashMap<(KeyCode, KeyModifiers), ForwardedKey>,
     rename: bool,
-    /// The `prefix W` workspace prompt reuses the rename text buffer (`name`).
     new_workspace: bool,
-    /// The `prefix G` worktree prompt (branch name), also reusing `name` (#22).
     worktree_new: bool,
-    /// Pending `remove worktree <branch>? y/n/k(eep)` prompt: (workspace, branch).
     worktree_confirm: Option<(WorkspaceId, String)>,
     name: String,
     rename_target: Option<mode::MenuTarget>,
     drag: Option<DragState>,
-    /// Full / compact rail / hidden gutter (#19).
     sidebar_mode: SidebarMode,
-    /// Workspaces the user collapsed in the sidebar list (#19).
     collapsed: HashSet<WorkspaceId>,
-    /// Collapse state is keyed by endpoint because daemon workspace ids are
-    /// only unique within one machine.
     collapsed_by_endpoint: BTreeMap<EndpointId, HashSet<WorkspaceId>>,
-    /// Persisted UI state (collapsed workspaces, help_seen); loaded once (#19).
     ui_state: state::State,
-    /// The first layout made the onboarding decision for this client lifetime.
-    /// An eligible welcome stays unpersisted until the user actually dismisses it.
     onboarding_decided: bool,
-    /// Workspace ids already reconciled against the persisted collapse set, so a
-    /// newly appearing workspace is seeded but existing ones are left alone (#19).
     seeded_ids: HashSet<WorkspaceId>,
-    /// True when auto-hide collapsed the sidebar, so widening restores it (#19).
     auto_hidden: bool,
     navigate: Option<usize>,
     copy: Option<mode::CopyMode>,
     menu: Option<mode::Menu>,
     confirm: Option<Confirm>,
-    /// Persistent resize mode (`prefix alt+r`): hjkl 1 cell, HJKL 5, esc exits.
     resize: bool,
-    /// Focused pane in the newest snapshot and the one before it (`last_pane`).
     focused_pane: Option<PaneId>,
     last_pane: Option<PaneId>,
-    /// Settings menu (`prefix s`), drawn over everything else.
     settings: Option<Overlay>,
-    /// Workspace switcher (`prefix w`) or goto palette (`prefix g`); holds its
-    /// item list so the filter rebuilds without re-reading the snapshot (#17).
     picker: Option<picker::Picker>,
-    /// Help overlay (`prefix ?`); holds the full row set so its filter can
-    /// rebuild without re-reading the config (#6).
     help: Option<help::HelpOverlay>,
-    /// Command center, attention inbox, or first-run welcome. These are one
-    /// mutually-exclusive route so presentation modes cannot overlap.
     center: Option<CenterOverlay>,
-    /// Whether the help overlay has ever been opened; drives the first-attach
-    /// hint and is persisted to the state file (#6).
     help_seen: bool,
-    /// Status-bar note and the instant it stops being shown.
     note: Option<Note>,
-    /// Last sanitized paste, copy-mode yank, or mouse selection; re-sent by
-    /// the `paste_buffer` action (#21).
     paste_buffer: String,
-    /// Agent notifications: unread stack and effect computation (#10).
     notifier: notify::Notifier,
-    /// Unread notifications retained while another endpoint is selected.
     endpoint_notifiers: BTreeMap<EndpointId, notify::Notifier>,
-    /// Notifications are keyed by endpoint so colliding pane ids can never
-    /// make `NotificationJump` target another daemon.
     pending_notifications: BTreeMap<EndpointId, Vec<Notification>>,
-    /// Session reported by the daemon's `Welcome`; shown in the status bar (#11).
     session_name: String,
-    /// Socket the client is attached to (local or an SSH-forwarded one for
-    /// `--remote`); used for one-shot requests like copy-mode reads (#23).
     socket: PathBuf,
-    /// `prefix q` pane-id flash expiry (#11).
     flash_until: Option<Instant>,
-    /// When the sidebar was last hidden, for the timed gutter hint (#24).
     sidebar_hidden_at: Option<Instant>,
-    /// Last OSC-0 title written, so we only re-emit on change (#11).
     last_title: String,
-    /// Live mouse selection and whether the button is still held (#12).
     selection: Option<Selection>,
     selecting: bool,
-    /// The most recently completed mouse selection stays available to the
-    /// command center until the next selection replaces it.
     selected_text: Option<(EndpointId, PaneId, String)>,
-    /// Last left click (when, column, row, count) for double/triple clicks (#12).
     last_click: Option<(Instant, u16, u16, u8)>,
-    /// Runtime mouse capture; `prefix m` toggles it without touching the
-    /// config so the host terminal can take the mouse back (#12).
     mouse_capture: bool,
     config: config::Config,
     theme: config::Theme,
@@ -247,9 +170,7 @@ pub struct App {
     primary_remote: bool,
 }
 
-/// How long the `prefix q` pane-id flash stays up.
 const FLASH: Duration = Duration::from_secs(1);
-/// How long the `prefix b · sidebar` hint lingers after hiding the sidebar.
 const SIDEBAR_HINT: Duration = Duration::from_secs(3);
 
 fn welcome_overlay() -> Overlay {
@@ -275,9 +196,6 @@ fn welcome_overlay() -> Overlay {
     )
 }
 
-/// The welcome is only useful for a brand-new, plain-shell session. Decide on
-/// its first snapshot, then persist that decision so later state changes never
-/// interrupt an established session.
 fn should_offer_onboarding(layout: &LayoutSnapshot) -> bool {
     !layout.restored
         && layout.workspaces.len() == 1
@@ -288,8 +206,6 @@ fn should_offer_onboarding(layout: &LayoutSnapshot) -> bool {
 
 impl App {
     pub fn new(config: &config::Config, session: &str, socket: PathBuf) -> Self {
-        // The toast tells the user which chord jumps to the pane, so read the
-        // live binding (defaults to `N` per #14's o/O collision).
         let jump_hint = config
             .chords_for(config::Action::NotificationJump)
             .into_iter()
@@ -371,8 +287,6 @@ impl App {
         }
     }
 
-    /// Extension directories live on the client filesystem. A forwarded socket
-    /// must never make the palette execute one locally by accident.
     pub fn set_remote_endpoint(&mut self, remote: bool) {
         self.remote_endpoint = remote;
         self.primary_remote = remote;
@@ -595,13 +509,11 @@ impl App {
         }
     }
 
-    /// Sets the status-bar note in the default color; clears after `NOTE_TTL`.
     fn set_note(&mut self, text: impl Into<String>) {
         let color = self.theme.done;
         self.set_note_full(text, NOTE_TTL, color);
     }
 
-    /// Sets a note with an explicit lifetime and color (notification toasts).
     fn set_note_full(&mut self, text: impl Into<String>, ttl: Duration, color: Color) {
         self.note = Some(Note {
             text: text.into(),
@@ -610,7 +522,6 @@ impl App {
         });
     }
 
-    // The note text and color, unless it has expired.
     fn note(&self) -> Option<(&str, Color)> {
         self.note
             .as_ref()
@@ -618,13 +529,10 @@ impl App {
             .map(|note| (note.text.as_str(), note.color))
     }
 
-    /// Effective sidebar width for the current mode and config.
     fn sidebar_width(&self) -> u16 {
         render::sidebar_width(self.sidebar_mode, &self.config)
     }
 
-    /// Collapse a full sidebar under the auto-hide column threshold, and restore
-    /// it once the terminal is wide enough again (#19).
     pub fn apply_auto_hide(&mut self, cols: u16) {
         if self.compact_enabled(cols) {
             self.sidebar_mode = SidebarMode::Hidden;
@@ -652,13 +560,10 @@ impl App {
             .then(|| self.theme.terminal_colors())
     }
 
-    /// Pane width for the current sidebar state, used by `Hello` and `Resize`.
     pub fn pane_cols(&self, cols: u16) -> u16 {
         pane_cols(cols, self.sidebar_width())
     }
 
-    /// A compact view is a daemon-side per-client projection, never a shared
-    /// zoom mutation. The threshold leaves enough room for a usable shell.
     pub fn compact_enabled(&self, cols: u16) -> bool {
         match self.config.compact_view {
             config::CompactViewMode::Auto => cols < config::COMPACT_VIEW_AUTO_BELOW,
@@ -667,13 +572,9 @@ impl App {
         }
     }
 
-    /// Stores a new snapshot. Copy mode refreshes its full-history buffer
-    /// separately (throttled) in the event loop, not from the visible screen.
     pub fn handle_layout(&mut self, layout: LayoutSnapshot) {
         if self.layout.is_none() && !self.onboarding_decided {
             let offer_onboarding = should_offer_onboarding(&layout);
-            // A first snapshot settles the first-run decision, including a
-            // resumed or already-active session that must never be interrupted.
             self.onboarding_decided = true;
             if offer_onboarding && self.center.is_none() {
                 self.center = Some(CenterOverlay::Welcome(welcome_overlay()));
@@ -681,8 +582,6 @@ impl App {
                 self.dismiss_onboarding();
             }
         }
-        // A selection belongs to one pane's current output: drop it when focus
-        // moves, when its pane goes away, or (opt-in) when the pane redraws.
         if let Some(selection) = &self.selection {
             let pane = layout.panes.iter().find(|pane| pane.id == selection.pane);
             let changed = self
@@ -693,7 +592,6 @@ impl App {
                 self.clear_selection();
             }
         }
-        // Remember the previously focused pane so `last_pane` can jump back.
         let focused = layout.panes.iter().find(|pane| pane.focused).map(|p| p.id);
         if focused != self.focused_pane {
             if let Some(previous) = self.focused_pane {
@@ -716,10 +614,6 @@ impl App {
         }
     }
 
-    /// Map persisted collapsed workspace names to ids so the sidebar reopens
-    /// with the same workspaces folded. Runs every snapshot but only seeds ids
-    /// it has not seen yet, so a workspace that first appears later is still
-    /// reconciled while ones the user has since toggled are left alone (#19).
     fn seed_collapsed(&mut self) {
         let Some(layout) = &self.layout else { return };
         let ids: HashSet<WorkspaceId> = layout.workspaces.iter().map(|w| w.id).collect();
@@ -729,14 +623,12 @@ impl App {
                 self.collapsed.insert(workspace.id);
             }
         }
-        // Drop bookkeeping for workspaces that have gone away.
         self.seeded_ids.retain(|id| ids.contains(id));
         self.collapsed.retain(|id| ids.contains(id));
         self.collapsed_by_endpoint
             .insert(self.selected_endpoint.clone(), self.collapsed.clone());
     }
 
-    /// Persist the current collapsed set as workspace names for this session.
     fn persist_collapsed(&mut self) {
         let Some(layout) = &self.layout else { return };
         let names = layout
@@ -745,7 +637,6 @@ impl App {
             .filter(|workspace| self.collapsed.contains(&workspace.id))
             .map(|workspace| workspace.name.clone())
             .collect();
-        // Reload first so a concurrently written `help_seen` (#6) is preserved.
         self.ui_state = state::State::load();
         self.ui_state
             .set_collapsed(&self.collapse_state_key(), names);
@@ -757,8 +648,6 @@ impl App {
         self.session_name = session;
     }
 
-    /// Applies one agent notification: computes its effects and performs them
-    /// (toast, bell, system OSC, sound). Never blocks the render loop.
     fn handle_notification(&mut self, notification: Notification, term: &mut Term) -> Result<()> {
         let effects = {
             let Some(layout) = self.layout.as_ref() else {
@@ -774,8 +663,6 @@ impl App {
                     execute!(term.backend_mut(), crossterm::style::Print("\x07"))?;
                 }
                 notify::Effect::Osc777 { title, body } => {
-                    // OSC 777 (rxvt/foot) and OSC 9 (iTerm2/WezTerm) cover the
-                    // common desktop-notification escapes.
                     execute!(
                         term.backend_mut(),
                         crossterm::style::Print(format!("\x1b]777;notify;{title};{body}\x07")),
@@ -788,8 +675,6 @@ impl App {
         Ok(())
     }
 
-    /// `prefix N`: focus the pane of the most recent unread notification and
-    /// mark it read; an empty stack just says so.
     async fn notification_jump(&mut self, writer: &mut Router) -> Result<()> {
         match self.notifier.pop_unread() {
             Some(notification) => {
@@ -806,8 +691,6 @@ impl App {
         Ok(())
     }
 
-    /// Fetch a pane's full scrollback + screen as plain lines over a one-shot
-    /// daemon connection (the copy-mode buffer). Returns `None` on any error.
     async fn fetch_pane_lines(&self, pane: PaneId) -> Option<Vec<String>> {
         let reply = crate::commands::request(
             &self.socket,
@@ -827,7 +710,6 @@ impl App {
         }
     }
 
-    /// Refresh the copy buffer if enough time has passed since the last fetch.
     async fn refresh_copy(&mut self) {
         let Some(cm) = &self.copy else { return };
         if cm.refreshed_at.elapsed() < Duration::from_millis(500) {
@@ -843,11 +725,9 @@ impl App {
 
     pub fn draw(&self, frame: &mut Frame) {
         let Some(layout) = &self.layout else { return };
-        // Both hints are generated from the live bindings so remaps show through.
         let prefix_hint = help::prefix_hint(&self.config);
         let attach = help::attach_hint(&self.config);
         let first_attach_hint = (!self.help_seen).then_some(attach.as_str());
-        // The worktree removal prompt reuses the confirm status line (#22).
         let worktree_prompt = self
             .worktree_confirm
             .as_ref()
@@ -896,7 +776,6 @@ impl App {
         )
     }
 
-    // Opens the help overlay and records that help has been seen.
     fn open_help(&mut self) {
         self.help = Some(help::overlay(&self.config));
         if !self.help_seen {
@@ -905,7 +784,6 @@ impl App {
         }
     }
 
-    /// Persist the welcome only after it was shown and the user has moved on.
     fn dismiss_onboarding(&mut self) {
         if !self.ui_state.onboarding_seen {
             self.ui_state.onboarding_seen = true;
@@ -913,12 +791,10 @@ impl App {
         }
     }
 
-    /// Whether the `prefix q` pane-id flash is still showing.
     fn flash_active(&self) -> bool {
         self.flash_until.is_some_and(|until| Instant::now() < until)
     }
 
-    /// Whether the timed `prefix b · sidebar` hint should show (sidebar hidden).
     fn sidebar_hint_active(&self) -> bool {
         self.sidebar_mode == SidebarMode::Hidden
             && self
@@ -926,7 +802,6 @@ impl App {
                 .is_some_and(|at| at.elapsed() < SIDEBAR_HINT)
     }
 
-    /// Sets the host terminal title (OSC 0) when the workspace/tab changed.
     fn sync_title(&mut self, term: &mut Term) -> Result<()> {
         let Some(title) = self.window_title() else {
             return Ok(());
@@ -939,7 +814,6 @@ impl App {
         Ok(())
     }
 
-    /// Renders the `ui.window_title` template from the active workspace/tab.
     fn window_title(&self) -> Option<String> {
         let layout = self.layout.as_ref()?;
         let workspace = layout
@@ -958,7 +832,6 @@ impl App {
         )
     }
 
-    /// The attached event loop: drain daemon updates, draw, handle input.
     pub async fn run(
         &mut self,
         term: &mut Term,
@@ -1069,8 +942,6 @@ impl App {
                         pending.push(notification.clone());
                     }
                 }
-                // Background machines keep cached snapshots, but only the
-                // selected endpoint is allowed to alter the active canvas.
                 if &endpoint != writer.selected() {
                     continue;
                 }
@@ -1091,9 +962,6 @@ impl App {
                     }
                     Update::SessionRenamed { name, socket } => {
                         self.handle_session(name);
-                        // A saved machine's event carries its remote Unix
-                        // path. Its worker immediately reconnects and then
-                        // publishes the forwarded local socket instead.
                         if endpoint == EndpointId::Local {
                             self.socket = socket;
                         }
@@ -1106,8 +974,6 @@ impl App {
                     }
                 }
             }
-            // Refetch the copy-mode buffer when the pane produced new output,
-            // throttled so a busy pane does not flood the socket.
             if layout_changed {
                 self.refresh_copy().await;
             }
@@ -1172,7 +1038,6 @@ impl App {
         }
     }
 
-    /// Routes a key to the active mode, falling back to PTY passthrough.
     pub async fn handle_key(
         &mut self,
         key: KeyEvent,
@@ -1193,14 +1058,10 @@ impl App {
             }
             return Ok(Flow::Continue);
         }
-        // Flag 8 reports bare modifier presses (Shift, Ctrl, ...) as their own
-        // key events. They never select a binding and must not cancel prefix
-        // mode or an overlay while the user is mid-chord (e.g. prefix then ?).
         if matches!(key.code, KeyCode::Modifier(_)) {
             return Ok(Flow::Continue);
         }
         let keyboard = self.focused_keyboard();
-        // Any keystroke ends a mouse selection (#12).
         self.clear_selection();
         if self.worktree_confirm.is_some() {
             self.handle_worktree_confirm_key(key, writer).await?;
@@ -1237,7 +1098,6 @@ impl App {
                 return self.run_configured_command(command, writer).await;
             }
             if let Some(action) = self.config.global_action(key) {
-                // Global chords (ctrl/alt, no `prefix+`) fire before the pane sees the key.
                 return self.run_action(action, writer, term).await;
             }
             if let Some(bytes) = bytes_for_mode(key, keyboard) {
@@ -1278,7 +1138,6 @@ impl App {
             .unwrap_or_default()
     }
 
-    // Rename mode: type a name, enter commits it to the stored target.
     async fn handle_rename_key(&mut self, key: KeyEvent, writer: &mut Router) -> Result<()> {
         match key.code {
             KeyCode::Enter => {
@@ -1307,7 +1166,6 @@ impl App {
         Ok(())
     }
 
-    // Confirm prompt: `y` runs the pending message, anything else cancels.
     async fn handle_confirm_key(&mut self, key: KeyEvent, writer: &mut Router) -> Result<()> {
         let confirm = self.confirm.take().expect("confirm exists");
         if matches!(key.code, KeyCode::Char('y') | KeyCode::Char('Y')) {
@@ -1316,7 +1174,6 @@ impl App {
         Ok(())
     }
 
-    // Workspace prompt: type `NAME [PATH]`, enter creates it (reuses `name`).
     async fn handle_new_workspace_key(&mut self, key: KeyEvent, writer: &mut Router) -> Result<()> {
         match key.code {
             KeyCode::Enter => {
@@ -1355,8 +1212,6 @@ impl App {
         Ok(())
     }
 
-    // Worktree prompt: type `BRANCH [FROM]`, enter opens a worktree workspace on
-    // the active workspace's repo (#22).
     async fn handle_worktree_new_key(&mut self, key: KeyEvent, writer: &mut Router) -> Result<()> {
         match key.code {
             KeyCode::Enter => {
@@ -1367,7 +1222,6 @@ impl App {
                     return Ok(());
                 };
                 let from = parts.next().map(str::to_owned);
-                // The repo comes from the active workspace's root directory.
                 let repo_root = self
                     .active_workspace()
                     .and_then(|workspace| workspace.root.clone());
@@ -1400,8 +1254,6 @@ impl App {
         Ok(())
     }
 
-    // `remove worktree <branch>? y/n/k(eep)`: `y` removes the directory, `k`
-    // keeps it, anything else cancels (#22).
     async fn handle_worktree_confirm_key(
         &mut self,
         key: KeyEvent,
@@ -1431,7 +1283,6 @@ impl App {
         Ok(())
     }
 
-    // Resize mode: stays active until esc/enter; hjkl move 1 cell, HJKL move 5.
     async fn handle_resize_key(&mut self, key: KeyEvent, writer: &mut Router) -> Result<()> {
         let (direction, cells) = match key.code {
             KeyCode::Esc | KeyCode::Enter => {
@@ -1451,8 +1302,6 @@ impl App {
         write(writer, &ClientMessage::ResizePane { direction, cells }).await
     }
 
-    // Copy mode: vi motions over full scrollback, `/`?` search, `v`/`V`/`ctrl+v`
-    // selection, `y` copies via OSC 52, `e` opens the buffer in an editor pane.
     async fn handle_copy_key(
         &mut self,
         key: KeyEvent,
@@ -1463,7 +1312,6 @@ impl App {
             return Ok(());
         };
 
-        // A live `/`?` prompt swallows input until Enter/Esc.
         if let Some(mut prompt) = cm.prompt.take() {
             match key.code {
                 KeyCode::Esc => {}
@@ -1486,13 +1334,11 @@ impl App {
         }
 
         let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
-        // Any key but a second `g` cancels a pending `gg`.
         let pending_g = cm.pending_g;
         cm.pending_g = false;
         let mut keep = true;
 
         match key.code {
-            // Esc peels off search highlights, then a selection, then exits.
             KeyCode::Esc => {
                 if cm.search.is_some() {
                     cm.clear_search();
@@ -1504,7 +1350,6 @@ impl App {
             }
             KeyCode::Char('q') => keep = false,
 
-            // Ctrl chords first, so plain letters below stay reachable.
             KeyCode::Char('v') if ctrl => {
                 cm.select = mode::SelectKind::Block;
                 cm.anchor = Some(cm.cursor);
@@ -1514,7 +1359,6 @@ impl App {
             KeyCode::Char('u') if ctrl => cm.half_page(false),
             KeyCode::Char('d') if ctrl => cm.half_page(true),
 
-            // Selection anchors.
             KeyCode::Char('v') => {
                 cm.select = mode::SelectKind::Char;
                 cm.anchor = Some(cm.cursor);
@@ -1524,8 +1368,6 @@ impl App {
                 cm.anchor = Some(cm.cursor);
             }
 
-            // Yank the selection (or current line) through the local clipboard,
-            // with OSC 52 retained for SSH and unavailable host tools.
             KeyCode::Char('y') => {
                 let text = cm.yank_text();
                 self.paste_buffer = text.clone();
@@ -1535,14 +1377,12 @@ impl App {
                 keep = false;
             }
 
-            // Open the buffer in an editor, in a NEW pane — never the agent's.
             KeyCode::Char('e') => {
                 if self.open_in_editor(&cm, writer).await? {
                     keep = false;
                 }
             }
 
-            // Search.
             KeyCode::Char('/') => {
                 cm.prompt = Some(mode::Prompt {
                     forward: true,
@@ -1566,7 +1406,6 @@ impl App {
                 }
             }
 
-            // Character / line motions.
             KeyCode::Up | KeyCode::Char('k') => cm.move_rows(-1),
             KeyCode::Down | KeyCode::Char('j') => cm.move_rows(1),
             KeyCode::Left | KeyCode::Char('h') => cm.move_cols(-1),
@@ -1575,14 +1414,12 @@ impl App {
             KeyCode::Char('$') => cm.goto_line_end(),
             KeyCode::Char('^') => cm.goto_first_nonblank(),
 
-            // Word motions (`e` is the editor, so word-end is `E`, WORD-wise).
             KeyCode::Char('w') => cm.next_word(false),
             KeyCode::Char('W') => cm.next_word(true),
             KeyCode::Char('b') => cm.prev_word(false),
             KeyCode::Char('B') => cm.prev_word(true),
             KeyCode::Char('E') => cm.end_word(true),
 
-            // Paragraph and buffer jumps.
             KeyCode::Char('{') => cm.paragraph(false),
             KeyCode::Char('}') => cm.paragraph(true),
             KeyCode::Char('g') => {
@@ -1594,7 +1431,6 @@ impl App {
             }
             KeyCode::Char('G') => cm.goto_bottom(),
 
-            // Viewport-relative and paged movement.
             KeyCode::Char('H') => cm.viewport_top(),
             KeyCode::Char('M') => cm.viewport_middle(),
             KeyCode::Char('L') => cm.viewport_bottom(),
@@ -1608,8 +1444,6 @@ impl App {
         Ok(())
     }
 
-    /// Write the copy buffer to a temp file and open `$EDITOR` (fallback `vi`)
-    /// in a new vertical split. Returns whether the editor pane was requested.
     async fn open_in_editor(&mut self, cm: &mode::CopyMode, writer: &mut Router) -> Result<bool> {
         let ts = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
@@ -1636,7 +1470,6 @@ impl App {
         Ok(true)
     }
 
-    // Context menu: move the selection or run the highlighted action.
     async fn handle_menu_key(&mut self, key: KeyEvent, writer: &mut Router) -> Result<()> {
         match key.code {
             KeyCode::Esc => self.menu = None,
@@ -1656,8 +1489,6 @@ impl App {
         Ok(())
     }
 
-    // Navigate mode: move through selectable sidebar rows (headings skipped),
-    // toggle a workspace's collapse on enter, or activate a tab/pane.
     async fn handle_navigate_key(
         &mut self,
         key: KeyEvent,
@@ -1670,8 +1501,6 @@ impl App {
             KeyCode::Esc | KeyCode::Char('q') => {
                 self.navigate = None;
                 if !self.config.sidebar {
-                    // Restoring the collapsed shape shrinks the sidebar, so tell
-                    // the daemon the new pane width.
                     self.sidebar_mode = config_collapsed_mode(&self.config);
                     self.send_resize(writer, term).await?;
                 }
@@ -1682,7 +1511,6 @@ impl App {
             KeyCode::Down | KeyCode::Char('j') => {
                 self.navigate = self.move_selectable(&rows, current, false);
             }
-            // `*` expands every workspace.
             KeyCode::Char('*') => {
                 self.collapsed.clear();
                 self.persist_collapsed();
@@ -1692,8 +1520,6 @@ impl App {
                     return Ok(());
                 };
                 match target {
-                    // Enter on a workspace folds/unfolds it and selects it,
-                    // staying in navigate so the user can keep moving.
                     render::SidebarTarget::Workspace(id) => {
                         self.toggle_collapsed(id);
                         write(writer, &ClientMessage::SelectWorkspace { id }).await?;
@@ -1718,7 +1544,6 @@ impl App {
                     }
                 }
             }
-            // `?` opens the help overlay from navigate mode (#6).
             KeyCode::Char('?') => {
                 self.navigate = None;
                 self.open_help();
@@ -1728,8 +1553,6 @@ impl App {
         Ok(())
     }
 
-    /// Flat sidebar rows for every endpoint cache. The endpoint wraps all
-    /// daemon-local ids so collision-free input routing is preserved.
     fn sidebar_flat(&self) -> Vec<render::SidebarRow> {
         render::sidebar_rows_for_endpoints(
             &self.endpoint_layout_rows(),
@@ -1740,15 +1563,12 @@ impl App {
         .into_flat()
     }
 
-    /// First selectable (non-heading) row index, if any.
     fn first_selectable_row(&self) -> Option<usize> {
         self.sidebar_flat()
             .iter()
             .position(|row| row.target.is_some())
     }
 
-    /// Next selectable row from `current` in the given direction, skipping
-    /// headings and clamping at the ends.
     fn move_selectable(
         &self,
         rows: &[render::SidebarRow],
@@ -1775,7 +1595,6 @@ impl App {
         }
     }
 
-    /// Fold or unfold a workspace in the sidebar and persist the change.
     fn toggle_collapsed(&mut self, id: WorkspaceId) {
         if !self.collapsed.insert(id) {
             self.collapsed.remove(&id);
@@ -1783,7 +1602,6 @@ impl App {
         self.persist_collapsed();
     }
 
-    // Prefix mode: the key after the prefix selects a bound action.
     async fn handle_prefix_key(
         &mut self,
         key: KeyEvent,
@@ -1805,7 +1623,6 @@ impl App {
             return self.run_configured_command(command, writer).await;
         }
         let Some(action) = self.config.action(key) else {
-            // An unbound key after the prefix: nudge toward the help overlay.
             let chord = config::render_chord(config::normalize_key(key));
             self.set_note(format!(" unbound: {chord} · prefix ? for help"));
             return Ok(Flow::Continue);
@@ -1911,7 +1728,6 @@ impl App {
         Ok(Flow::Continue)
     }
 
-    // Runs a bound action, whether it came from the prefix table or a global chord.
     async fn run_action(
         &mut self,
         action: config::Action,
@@ -1945,9 +1761,6 @@ impl App {
                 });
             }
             config::Action::SidebarToggle => {
-                // Cycle full → compact → hidden → full (#19). A deliberate choice
-                // clears the auto-hide flag so a later widening resize does not
-                // override it.
                 self.sidebar_mode = self.sidebar_mode.next();
                 self.auto_hidden = false;
                 if self.sidebar_mode == SidebarMode::Hidden {
@@ -1999,8 +1812,6 @@ impl App {
                 }
             }
             config::Action::Navigate => {
-                // Opening navigate forces the full sidebar; tell the daemon the
-                // new pane width when that actually widened the sidebar.
                 let widened = self.sidebar_mode != SidebarMode::Full;
                 self.sidebar_mode = SidebarMode::Full;
                 self.auto_hidden = false;
@@ -2010,8 +1821,6 @@ impl App {
                 }
             }
             config::Action::CopyMode => {
-                // Freeze the focused pane's full history; viewport height comes
-                // from its visible row count.
                 let target = self
                     .layout
                     .as_ref()
@@ -2059,8 +1868,6 @@ impl App {
                 }
             }
             config::Action::CloseWorkspace => {
-                // A worktree workspace gets the y/n/k(eep) removal prompt instead
-                // of the plain close confirmation (#22).
                 let worktree = self
                     .active_workspace()
                     .filter(|workspace| workspace.parent.is_some())
@@ -2124,14 +1931,11 @@ impl App {
         Ok(Flow::Continue)
     }
 
-    // Help overlay: esc / q / ? close; anything else filters the row list.
     fn handle_help_key(&mut self, key: KeyEvent) {
         let Some(mut state) = self.help.take() else {
             return;
         };
         let plain = key.modifiers.is_empty() || key.modifiers == KeyModifiers::SHIFT;
-        // `?` always closes, and `q` closes when the filter box is empty so the
-        // muscle-memory close key still works before any typing.
         let close = matches!(key.code, KeyCode::Esc)
             || (plain && key.code == KeyCode::Char('?'))
             || (plain
@@ -2151,7 +1955,6 @@ impl App {
         self.help = Some(state);
     }
 
-    // Settings menu: move the selection, toggle a setting, or close.
     async fn handle_settings_key(
         &mut self,
         key: KeyEvent,
@@ -2162,7 +1965,6 @@ impl App {
             return Ok(());
         };
         match overlay::overlay_key(&mut menu, key) {
-            // Dropping the overlay closes it.
             OverlayEvent::Cancel => return Ok(()),
             OverlayEvent::Select => {
                 let Some(OverlayTarget::Index(index)) =
@@ -2177,7 +1979,6 @@ impl App {
                 if let Err(error) = settings::write(&config::config_path(), &self.config) {
                     self.set_note(format!(" config write failed: {error}"));
                 }
-                // Rebuild so the row shows the new value.
                 self.settings = Some(settings::overlay(&self.config, menu.selected));
             }
             _ => self.settings = Some(menu),
@@ -2185,8 +1986,6 @@ impl App {
         Ok(())
     }
 
-    // Picker overlay (`prefix w` / `prefix g`): esc closes, enter activates the
-    // highlighted row, anything else filters the list.
     async fn handle_picker_key(&mut self, key: KeyEvent, writer: &mut Router) -> Result<()> {
         let Some(mut picker) = self.picker.take() else {
             return Ok(());
@@ -2196,7 +1995,6 @@ impl App {
             OverlayEvent::Select => {
                 if let Some(target) = picker.current_target() {
                     self.activate_pick(target, writer).await?;
-                    // Selecting closes the picker.
                     return Ok(());
                 }
                 self.picker = Some(picker);
@@ -2292,7 +2090,6 @@ impl App {
     ) -> Result<Flow> {
         match target {
             palette::PaletteTarget::Action(action) => {
-                // A command-center invocation must never recurse into itself.
                 if !matches!(action, config::Action::CommandCenter) {
                     return self.run_action(action, writer, term).await;
                 }
@@ -2387,9 +2184,6 @@ impl App {
                     let result_tx = self.plugin_result_tx.clone();
                     let context = context.clone();
                     let note = format!(" plugin {plugin}/{action} started");
-                    // A palette action must never own the UI task: child stdio
-                    // stays off the raw terminal and completion is reaped in
-                    // the background.
                     tokio::spawn(async move {
                         let message = match crate::plugins::run_action_with_context(
                             &plugin_for_run,
@@ -2425,8 +2219,6 @@ impl App {
         Ok(Flow::Continue)
     }
 
-    // Focuses the workspace, tab, or pane behind a picker row. A tab first
-    // activates its owning workspace, since it may live in an inactive one.
     async fn activate_pick(&mut self, target: PickTarget, writer: &mut Router) -> Result<()> {
         match target {
             PickTarget::Workspace(id) => {
@@ -2445,7 +2237,6 @@ impl App {
         Ok(())
     }
 
-    // The workspace that owns `tab` in the newest snapshot, if any.
     fn workspace_of_tab(
         &self,
         tab: kodade_cli_proto::TabId,
@@ -2463,7 +2254,6 @@ impl App {
             })
     }
 
-    // Applies a just-toggled setting to the running client.
     async fn apply_setting(
         &mut self,
         setting: settings::Setting,
@@ -2490,7 +2280,6 @@ impl App {
                 set_mouse_capture(term, self.mouse_capture)?;
             }
             settings::Setting::Sidebar => {
-                // A deliberate toggle clears auto-hide so a later resize keeps it.
                 self.sidebar_mode = if self.config.sidebar {
                     SidebarMode::Full
                 } else {
@@ -2504,8 +2293,6 @@ impl App {
         Ok(())
     }
 
-    // `prefix R`: re-read config.toml and the theme without detaching. A broken
-    // file keeps the previous config and reports it in the status bar.
     fn reload_config(&mut self, term: &mut Term) -> Result<()> {
         match config::Config::load_checked() {
             Ok(config) => {
@@ -2528,15 +2315,12 @@ impl App {
         Ok(())
     }
 
-    // Re-resolves the theme. `auto` keeps the current theme because its OSC 11
-    // query cannot run while the TUI owns the terminal.
     fn apply_theme(&mut self, config: &config::Config) {
         if config.theme != config::ThemeChoice::Auto {
             self.theme = config.resolve_theme();
         }
     }
 
-    // Tells the daemon the pane area after the sidebar changed.
     async fn send_resize(&self, writer: &mut Router, term: &mut Term) -> Result<()> {
         let size = term.size()?;
         write(
@@ -2556,7 +2340,6 @@ impl App {
         .await
     }
 
-    // A bracketed-paste event: sanitize (when enabled), remember it, and send it.
     async fn handle_paste(&mut self, text: String, writer: &mut Router) -> Result<()> {
         let text = if self.config.paste_sanitize {
             paste::sanitize(&text)
@@ -2567,8 +2350,6 @@ impl App {
         self.send_paste(&text, writer).await
     }
 
-    /// A modal owns paste just as it owns keys. Only the command-center uses
-    /// text input; every other center route deliberately consumes it.
     async fn handle_paste_event(&mut self, text: String, writer: &mut Router) -> Result<()> {
         if let Some(CenterOverlay::Palette(palette)) = &mut self.center {
             if let Some(filter) = &mut palette.overlay.filter {
@@ -2583,8 +2364,6 @@ impl App {
         self.handle_paste(text, writer).await
     }
 
-    // Frames text for the focused pane and sends it, pacing multi-chunk pastes.
-    // Bracketed panes get the paste markers; the daemon writes the bytes as-is.
     async fn send_paste(&self, text: &str, writer: &mut Router) -> Result<()> {
         let bracketed = self
             .layout
@@ -2604,7 +2383,6 @@ impl App {
         Ok(())
     }
 
-    /// Routes a mouse event; ignored entirely when mouse support is off.
     pub async fn handle_mouse(
         &mut self,
         mouse: MouseEvent,
@@ -2617,19 +2395,14 @@ impl App {
         if self.center.is_some() {
             return self.center_mouse(mouse, writer, term).await;
         }
-        // The settings overlay owns the mouse while it is up.
         if self.settings.is_some() {
             self.settings_mouse(mouse, writer, term).await?;
             return Ok(Flow::Continue);
         }
-        // The picker owns the mouse the same way: a click selects a row, a
-        // click outside closes it.
         if self.picker.is_some() {
             self.picker_mouse(mouse, writer, term).await?;
             return Ok(Flow::Continue);
         }
-        // The help overlay swallows mouse input: a click outside it closes it,
-        // and clicks inside do nothing (its rows are not actionable).
         if self.help.is_some() {
             if let MouseEventKind::Down(_) = mouse.kind {
                 let area = term.size().map(|s| Rect::new(0, 0, s.width, s.height))?;
@@ -2661,14 +2434,9 @@ impl App {
                 return self.run_action(action, writer, term).await;
             }
         }
-        // Context menus own the wheel while open; do not scroll a pane behind
-        // an actionable menu.
         if self.menu.is_some() && is_wheel(mouse.kind) {
             return Ok(Flow::Continue);
         }
-        // Over the copied pane, wheel input moves copy mode's viewport instead
-        // of that pane's daemon-backed viewport. Other panes keep normal wheel
-        // routing below.
         if let Some(copy_pane) = self.copy.as_ref().map(|copy| copy.pane) {
             let area = self.content_area(term)?;
             let current = self.layout.as_ref().expect("layout present");
@@ -2682,7 +2450,6 @@ impl App {
                 return Ok(Flow::Continue);
             }
         }
-        // A pane app that turned mouse reporting on gets the event verbatim.
         if self.passthrough(mouse, writer, term).await? {
             return Ok(Flow::Continue);
         }
@@ -2783,7 +2550,6 @@ impl App {
         Ok(Flow::Continue)
     }
 
-    // Left click: menu selection, sidebar rows, pane borders, tabs, then panes.
     async fn mouse_left_down(
         &mut self,
         mouse: MouseEvent,
@@ -2803,7 +2569,6 @@ impl App {
         let size = term.size()?;
         let frame_area = Rect::new(0, 0, size.width, size.height);
         let content_area = render::content_area(frame_area, self.sidebar_mode, &self.config);
-        // A click inside the sidebar column stays local to the sidebar (#19).
         if mouse.column < content_area.x {
             match self.sidebar_mode {
                 SidebarMode::Full => {
@@ -2821,7 +2586,6 @@ impl App {
                     }
                 }
                 SidebarMode::Compact => {
-                    // A click on a rail dot selects that workspace.
                     let layout = self.layout.as_ref().expect("layout present");
                     if let Some(id) = render::rail_workspace_at(layout, mouse.row) {
                         write(writer, &ClientMessage::SelectWorkspace { id }).await?;
@@ -2855,7 +2619,6 @@ impl App {
             }
         } else if let Some((id, (col, row))) = pane_cell_at(&rects, mouse.column, mouse.row) {
             write(writer, &ClientMessage::FocusPaneId { id }).await?;
-            // Ctrl/cmd-click opens a link instead of starting a selection.
             if mouse
                 .modifiers
                 .intersects(KeyModifiers::CONTROL | KeyModifiers::SUPER)
@@ -2881,9 +2644,6 @@ impl App {
         Ok(())
     }
 
-    // Forwards a mouse event to a pane app that enabled mouse reporting, as
-    // SGR (1006) bytes. Returns true when the pane consumed it. The tab bar,
-    // sidebar, borders, the context menu, and ctrl/cmd-clicks stay local.
     async fn passthrough(
         &mut self,
         mouse: MouseEvent,
@@ -2909,9 +2669,6 @@ impl App {
         let Some(pane) = current.panes.iter().find(|pane| pane.id == id) else {
             return Ok(false);
         };
-        // Once local history is open, both wheel directions stay local until
-        // the user reaches the live screen. Sending a wheel event to the pane
-        // would otherwise reset scrollback before it can scroll down.
         if !pane_consumes_mouse(
             mouse.kind,
             mouse.modifiers,
@@ -2925,8 +2682,6 @@ impl App {
         Ok(true)
     }
 
-    // Extends the active selection to the cell under the pointer, clamped to
-    // the pane so dragging past an edge keeps selecting.
     fn drag_selection(&mut self, mouse: MouseEvent, term: &mut Term) -> Result<()> {
         let content = self.content_area(term)?;
         let Some(mut selection) = self.selection.take() else {
@@ -2947,8 +2702,6 @@ impl App {
         Ok(())
     }
 
-    // Mouse up: a plain click clears, a real drag copies when
-    // `mouse.copy_on_select` is on and always fills the paste buffer.
     fn finish_selection(&mut self, term: Option<&mut Term>) -> Result<()> {
         self.selecting = false;
         let Some(selection) = self.selection.clone() else {
@@ -2966,7 +2719,6 @@ impl App {
             self.selection = None;
             return Ok(());
         }
-        // Always fill the internal buffer so `prefix ]` can re-paste it (#21).
         self.paste_buffer = text.clone();
         self.selected_text = Some((self.selected_endpoint.clone(), selection.pane, text.clone()));
         if self.config.copy_on_select {
@@ -2983,7 +2735,6 @@ impl App {
         Ok(())
     }
 
-    // Click count for double/triple clicks: same cell inside `MULTI_CLICK`.
     fn click_count(&mut self, column: u16, row: u16) -> u8 {
         let now = Instant::now();
         let count = match self.last_click {
@@ -3000,7 +2751,6 @@ impl App {
         count
     }
 
-    // Ctrl/cmd-click: open the URL under the pointer with `ui.link_command`.
     async fn open_link(
         &mut self,
         pane: PaneId,
@@ -3015,9 +2765,6 @@ impl App {
             self.set_note(" no link here");
             return Ok(());
         };
-        // Plugin executables are local. A URL from a remote endpoint must not
-        // accidentally carry that endpoint's filesystem context into a local
-        // extension, so preserve the normal opener there.
         if !self.remote_endpoint {
             match crate::plugins::link_handler(&url) {
                 Ok(Some((plugin, handler, action))) => {
@@ -3088,7 +2835,6 @@ impl App {
                 Ok(None) => {}
             }
         }
-        // Detached: the opener owns the URL from here, we never wait on it.
         let spawned = Command::new(&self.config.link_command)
             .arg(&url)
             .stdin(Stdio::null())
@@ -3105,7 +2851,6 @@ impl App {
         Ok(())
     }
 
-    // The newest screen for a pane, if it is still in the layout.
     fn pane_screen(&self, pane: PaneId) -> Option<&Screen> {
         self.layout
             .as_ref()?
@@ -3115,14 +2860,11 @@ impl App {
             .map(|candidate| &candidate.screen)
     }
 
-    // Drops any mouse selection and its drag state.
     fn clear_selection(&mut self) {
         self.selection = None;
         self.selecting = false;
     }
 
-    // Clicks while the settings overlay is open: a row activates, anything
-    // else closes it. Nothing falls through to panes, tabs, or the sidebar.
     async fn settings_mouse(
         &mut self,
         mouse: MouseEvent,
@@ -3146,7 +2888,6 @@ impl App {
                 if let Some(menu) = &mut self.settings {
                     menu.selected = index;
                 }
-                // Reuse the enter path so a click and a keypress behave alike.
                 self.handle_settings_key(KeyEvent::from(KeyCode::Enter), writer, term)
                     .await?;
             }
@@ -3155,7 +2896,6 @@ impl App {
         Ok(())
     }
 
-    // Picker clicks: a left click on a row selects it, anything else closes.
     async fn picker_mouse(
         &mut self,
         mouse: MouseEvent,
@@ -3179,7 +2919,6 @@ impl App {
                 if let Some(picker) = &mut self.picker {
                     picker.overlay.selected = index;
                 }
-                // Reuse the enter path so a click and a keypress behave alike.
                 self.handle_picker_key(KeyEvent::from(KeyCode::Enter), writer)
                     .await?;
             }
@@ -3188,7 +2927,6 @@ impl App {
         Ok(())
     }
 
-    // Right click: open the context menu for the pane or sidebar row under it.
     fn mouse_right_down(&mut self, mouse: MouseEvent, term: &mut Term) -> Result<()> {
         let size = term.size()?;
         let content = render::content_area(
@@ -3236,7 +2974,6 @@ impl App {
         Ok(())
     }
 
-    // Focuses the workspace, tab, or pane behind a sidebar row.
     async fn activate_sidebar(
         &mut self,
         writer: &mut Router,
@@ -3253,7 +2990,6 @@ impl App {
         Ok(())
     }
 
-    // Runs the highlighted menu action and closes the menu.
     async fn execute_menu(&mut self, writer: &mut Router) -> Result<()> {
         let menu = self.menu.take().expect("menu exists");
         if let mode::MenuTarget::Pane(id) = menu.target {
@@ -3270,7 +3006,6 @@ impl App {
             mode::MenuAction::BreakToTab => write(writer, &ClientMessage::BreakPane).await?,
             mode::MenuAction::Equalize => write(writer, &ClientMessage::EqualizeLayout).await?,
             mode::MenuAction::MoveLeft | mode::MenuAction::MoveRight => {
-                // Tab moves apply to the active tab, so select the target first.
                 if let mode::MenuTarget::Tab(id) = menu.target {
                     write(writer, &ClientMessage::SelectTab { id }).await?;
                     let delta = if matches!(menu.action(), mode::MenuAction::MoveLeft) {
@@ -3282,7 +3017,6 @@ impl App {
                 }
             }
             mode::MenuAction::Color => {
-                // Cycle the workspace swatch through the 8 presets.
                 if let mode::MenuTarget::Workspace(id) = menu.target {
                     let color = self.next_workspace_color(id);
                     write(writer, &ClientMessage::SetWorkspaceColor { id, color }).await?;
@@ -3301,8 +3035,6 @@ impl App {
         Ok(())
     }
 
-    /// The next preset swatch color for a workspace, cycling from its current
-    /// one (or the first preset when it has none / an off-list color).
     fn next_workspace_color(&self, id: WorkspaceId) -> Option<String> {
         let current = self
             .layout
@@ -3318,7 +3050,6 @@ impl App {
         Some(WORKSPACE_COLORS[index].to_string())
     }
 
-    // Active workspace in the newest snapshot, if any.
     fn active_workspace(&self) -> Option<&WorkspaceInfo> {
         self.layout
             .as_ref()?
@@ -3327,7 +3058,6 @@ impl App {
             .find(|workspace| workspace.active)
     }
 
-    // Active tab of the active workspace, with its agent list.
     fn active_tab(&self) -> Option<&SidebarTabInfo> {
         let layout = self.layout.as_ref()?;
         self.active_workspace()?
@@ -3362,7 +3092,6 @@ impl App {
         }
     }
 
-    // Terminal area left for panes once the sidebar is subtracted.
     fn content_area(&self, term: &Term) -> Result<Rect> {
         let size = term.size()?;
         Ok(render::content_area(
@@ -3373,8 +3102,6 @@ impl App {
     }
 }
 
-/// Pane-relative cell under the pointer, or `None` on a border or outside.
-/// Panes draw a one-cell border, so the text grid starts at `rect + 1`.
 fn pane_cell_at(rects: &[(PaneId, Rect)], column: u16, row: u16) -> Option<(PaneId, (u16, u16))> {
     rects.iter().find_map(|(id, rect)| {
         let inner = inner_area(*rect);
@@ -3384,8 +3111,6 @@ fn pane_cell_at(rects: &[(PaneId, Rect)], column: u16, row: u16) -> Option<(Pane
     })
 }
 
-/// Pane-relative cell, clamped into the pane so a drag past an edge still
-/// selects the last row or column.
 fn clamped_cell(rect: Rect, column: u16, row: u16) -> (u16, u16) {
     let inner = inner_area(rect);
     let last_column = inner.width.saturating_sub(1);
@@ -3396,7 +3121,6 @@ fn clamped_cell(rect: Rect, column: u16, row: u16) -> (u16, u16) {
     )
 }
 
-/// The text grid inside a pane's border.
 fn inner_area(rect: Rect) -> Rect {
     Rect::new(
         rect.x.saturating_add(1),
@@ -3406,7 +3130,6 @@ fn inner_area(rect: Rect) -> Rect {
     )
 }
 
-/// Positive deltas move backward through terminal history.
 fn wheel_delta(kind: MouseEventKind, lines: i16) -> Option<i16> {
     let lines = lines.max(1);
     match kind {
@@ -3420,8 +3143,6 @@ fn is_wheel(kind: MouseEventKind) -> bool {
     wheel_delta(kind, 1).is_some()
 }
 
-/// Whether a pane application should receive this mouse event. Shift-wheel
-/// always reserves local history, and history remains local until live output.
 fn pane_consumes_mouse(
     kind: MouseEventKind,
     modifiers: KeyModifiers,
@@ -3432,8 +3153,6 @@ fn pane_consumes_mouse(
         && !(is_wheel(kind) && (scroll_offset > 0 || modifiers.contains(KeyModifiers::SHIFT)))
 }
 
-/// A wheel event changes copy mode only when it is over copy mode's own pane.
-/// The copy buffer is oldest-first, so wheel-up moves toward lower line indexes.
 fn copy_wheel_delta(
     rects: &[(PaneId, Rect)],
     copy_pane: PaneId,
@@ -3446,7 +3165,6 @@ fn copy_wheel_delta(
         .map(|delta| -(delta as isize))
 }
 
-/// Turns terminal mouse reporting on or off after a settings change.
 fn set_mouse_capture(term: &mut Term, enabled: bool) -> Result<()> {
     if enabled {
         execute!(term.backend_mut(), event::EnableMouseCapture)?;
@@ -3456,13 +3174,10 @@ fn set_mouse_capture(term: &mut Term, enabled: bool) -> Result<()> {
     Ok(())
 }
 
-/// Pane width for a terminal width and effective sidebar width.
 pub fn pane_cols(cols: u16, sidebar_width: u16) -> u16 {
     cols.saturating_sub(sidebar_width).max(1)
 }
 
-/// The sidebar mode a collapsed/hidden config maps to when the sidebar is not
-/// shown at startup (or after auto-hide).
 fn config_collapsed_mode(config: &config::Config) -> SidebarMode {
     match config.sidebar_collapsed {
         config::CollapsedMode::Compact => SidebarMode::Compact,
@@ -3470,7 +3185,6 @@ fn config_collapsed_mode(config: &config::Config) -> SidebarMode {
     }
 }
 
-/// Prompt text for closing a tab, or `None` when no pane in it is working.
 fn close_tab_prompt(tab: &SidebarTabInfo) -> Option<String> {
     let working = tab
         .agents
@@ -3486,7 +3200,6 @@ fn close_tab_prompt(tab: &SidebarTabInfo) -> Option<String> {
     })
 }
 
-/// Prompt text for closing a workspace, or `None` when nothing is active.
 fn close_workspace_prompt(workspace: &WorkspaceInfo) -> Option<String> {
     let active = workspace
         .tabs
@@ -3516,9 +3229,6 @@ fn plural(count: usize) -> &'static str {
     }
 }
 
-/// Parse a `prefix W` prompt of `NAME [PATH]` into a workspace name and root.
-/// A lone path-like token is taken as the path; `~` expands to `home`; the path
-/// defaults to the focused pane's cwd and the name to the path basename.
 fn parse_workspace_prompt(
     input: &str,
     focused_cwd: Option<&Path>,
@@ -3549,7 +3259,6 @@ fn parse_workspace_prompt(
     (name, root)
 }
 
-/// Expand a leading `~` to the home directory; other paths pass through.
 fn expand_tilde(token: &str, home: Option<&Path>) -> PathBuf {
     match (token.strip_prefix("~/"), home) {
         (Some(rest), Some(home)) => home.join(rest),
@@ -3560,7 +3269,6 @@ fn expand_tilde(token: &str, home: Option<&Path>) -> PathBuf {
     }
 }
 
-// Selecting a sidebar row means focusing its workspace, tab, or pane.
 fn sidebar_message(target: render::SidebarTarget) -> ClientMessage {
     match target {
         render::SidebarTarget::Endpoint(_) | render::SidebarTarget::Scoped(_, _) => {
@@ -3572,7 +3280,6 @@ fn sidebar_message(target: render::SidebarTarget) -> ClientMessage {
     }
 }
 
-// One encoded message per socket write keeps the framing newline-delimited.
 async fn write(writer: &mut Router, message: &ClientMessage) -> Result<()> {
     if matches!(message, ClientMessage::SetTerminalColors { .. }) {
         writer.broadcast(message.clone());
@@ -3582,7 +3289,6 @@ async fn write(writer: &mut Router, message: &ClientMessage) -> Result<()> {
     }
 }
 
-/// Status-bar color for a notification's state, matching the pane borders.
 fn note_color(theme: &config::Theme, state: AgentStateKind) -> Color {
     match state {
         AgentStateKind::Blocked => theme.blocked,
@@ -3592,8 +3298,6 @@ fn note_color(theme: &config::Theme, state: AgentStateKind) -> Color {
     }
 }
 
-/// Fire-and-forget: runs the sound command through `sh -c`, fully detached with
-/// null stdio so it never touches the TUI or blocks the render loop.
 fn spawn_sound(command: &str) {
     let _ = Command::new("sh")
         .arg("-c")
@@ -3604,20 +3308,16 @@ fn spawn_sound(command: &str) {
         .spawn();
 }
 
-/// Translates a key event into the bytes a PTY application expects.
 pub fn bytes(k: KeyEvent) -> Option<Vec<u8>> {
     let alt = k.modifiers.contains(KeyModifiers::ALT);
     let mut b = match k.code {
         KeyCode::Char(c) if k.modifiers.contains(KeyModifiers::CONTROL) => {
             vec![(c.to_ascii_lowercase() as u8) & 0x1f]
         }
-        // Kitty terminals without alternate-key reporting deliver Shift+A as
-        // the base letter plus SHIFT; recover the capital the user typed.
         KeyCode::Char(c) if k.modifiers.contains(KeyModifiers::SHIFT) && c.is_alphabetic() => {
             c.to_uppercase().collect::<String>().into_bytes()
         }
         KeyCode::Char(c) => c.to_string().into_bytes(),
-        // Every other key comes from the table `pane send-keys` also uses.
         code => crate::keys::from_code(code)?.to_vec(),
     };
     if alt {
@@ -3626,8 +3326,6 @@ pub fn bytes(k: KeyEvent) -> Option<Vec<u8>> {
     Some(b)
 }
 
-/// Encode only modes a pane explicitly negotiated; legacy terminals retain the
-/// historical bytes above.
 pub fn bytes_for_mode(k: KeyEvent, modes: KeyboardModes) -> Option<Vec<u8>> {
     let functional = kitty_functional_key(k.code).is_some();
     let disambiguated = modes.kitty_flags & 1 != 0
@@ -3638,8 +3336,6 @@ pub fn bytes_for_mode(k: KeyEvent, modes: KeyboardModes) -> Option<Vec<u8>> {
                 .intersects(KeyModifiers::ALT | KeyModifiers::CONTROL),
             _ => false,
         };
-    // Text and the legacy Enter/Tab/Backspace escape hatches have no releases.
-    // Event reporting alone must not duplicate a legacy control character.
     if k.kind == KeyEventKind::Release
         && (modes.kitty_flags & 2 == 0 || !(functional || disambiguated))
     {
@@ -3719,8 +3415,6 @@ pub fn bytes_for_mode(k: KeyEvent, modes: KeyboardModes) -> Option<Vec<u8>> {
     bytes(k)
 }
 
-/// Kitty keeps these non-text keys in CSI's conventional functional forms.
-/// The same forms carry modifier and event-type parameters when negotiated.
 fn kitty_functional_key(code: KeyCode) -> Option<(u8, char)> {
     Some(match code {
         KeyCode::Up => (1, 'A'),
@@ -3952,15 +3646,12 @@ mod tests {
 
     #[test]
     fn shift_on_a_base_letter_recovers_the_typed_capital() {
-        // A Kitty terminal without alternate-key reporting sends Shift+A as
-        // the base letter with SHIFT; the pane must still receive "A".
         let shifted = KeyEvent::new(KeyCode::Char('a'), KeyModifiers::SHIFT);
         assert_eq!(bytes(shifted), Some(b"A".to_vec()));
         assert_eq!(
             bytes_for_mode(shifted, KeyboardModes::default()),
             Some(b"A".to_vec())
         );
-        // Already-shifted characters pass through untouched.
         let punct = KeyEvent::new(KeyCode::Char('?'), KeyModifiers::NONE);
         assert_eq!(bytes(punct), Some(b"?".to_vec()));
     }
@@ -3970,11 +3661,9 @@ mod tests {
         let mut config = config::Config::default();
         config.copy_on_select = false;
         let mut app = App::new(&config, "work", PathBuf::from("/tmp/kodade-test.sock"));
-        // Default auto_hide_below is 100 columns; 80 is under it.
         app.apply_auto_hide(80);
         assert_eq!(app.sidebar_mode, SidebarMode::Compact);
         assert!(app.auto_hidden);
-        // Widening back over the threshold restores the full sidebar.
         app.apply_auto_hide(120);
         assert_eq!(app.sidebar_mode, SidebarMode::Full);
         assert!(!app.auto_hidden);
@@ -4352,7 +4041,6 @@ mod tests {
             },
         )
         .unwrap();
-        // Flag 8 terminals report the Shift press of `prefix ?` on its own.
         let shift = KeyEvent::new(
             KeyCode::Modifier(ModifierKeyCode::LeftShift),
             KeyModifiers::SHIFT,
@@ -4364,7 +4052,6 @@ mod tests {
             .await
             .unwrap();
         assert!(app.help.is_some(), "prefix ? must open the help overlay");
-        // Neither the modifier nor the bound key reaches the pane.
         assert!(daemon.try_recv().is_err());
     }
 
@@ -4498,7 +4185,6 @@ mod tests {
         assert!(daemon.try_recv().is_err());
     }
 
-    // A layout with the named workspaces; workspace i gets `WorkspaceId(i+1)`.
     fn layout_named(names: &[&str]) -> LayoutSnapshot {
         let workspaces = names
             .iter()
@@ -4616,21 +4302,16 @@ mod tests {
             "seed-test-session",
             PathBuf::from("/tmp/kodade-test.sock"),
         );
-        // Persisted collapse names a workspace that has not appeared yet.
         app.ui_state
             .collapsed
             .insert("seed-test-session".into(), vec!["beta".into()]);
-        // First snapshot has only alpha; beta absent, so nothing collapses.
         app.handle_layout(layout_named(&["alpha"]));
         assert!(app.collapsed.is_empty());
-        // beta appears in a later snapshot and is seeded from the persisted set.
         app.handle_layout(layout_named(&["alpha", "beta"]));
         assert!(app.collapsed.contains(&WorkspaceId(2)));
-        // A workspace the user expands stays expanded across later snapshots.
         app.collapsed.remove(&WorkspaceId(2));
         app.handle_layout(layout_named(&["alpha", "beta"]));
         assert!(!app.collapsed.contains(&WorkspaceId(2)));
-        // A workspace that goes away is dropped from the collapsed set.
         app.collapsed.insert(WorkspaceId(2));
         app.handle_layout(layout_named(&["alpha"]));
         assert!(!app.collapsed.contains(&WorkspaceId(2)));
@@ -4666,7 +4347,6 @@ mod tests {
             close_tab_prompt(&tab(&[AgentStateKind::Working, AgentStateKind::Working])),
             Some("close tab \"agents\" with 2 working agents? y/n".into())
         );
-        // Blocked panes do not block a tab close, but they do a workspace close.
         let workspace = WorkspaceInfo {
             id: kodade_cli_proto::WorkspaceId(1),
             name: "main".into(),
@@ -4689,7 +4369,6 @@ mod tests {
     fn workspace_prompt_parses_name_and_path() {
         let home = Path::new("/Users/keith");
         let cwd = Path::new("/Users/keith/src/repo");
-        // NAME PATH, with ~ expansion.
         assert_eq!(
             parse_workspace_prompt("api ~/src/api", Some(cwd), Some(home)),
             (
@@ -4697,7 +4376,6 @@ mod tests {
                 Some(PathBuf::from("/Users/keith/src/api"))
             )
         );
-        // Lone name → path defaults to the focused cwd.
         assert_eq!(
             parse_workspace_prompt("api", Some(cwd), Some(home)),
             (
@@ -4705,12 +4383,10 @@ mod tests {
                 Some(PathBuf::from("/Users/keith/src/repo"))
             )
         );
-        // Lone path → name defaults to its basename.
         assert_eq!(
             parse_workspace_prompt("/tmp/thing", Some(cwd), Some(home)),
             ("thing".to_owned(), Some(PathBuf::from("/tmp/thing")))
         );
-        // Empty → cwd basename as the name.
         assert_eq!(
             parse_workspace_prompt("", Some(cwd), Some(home)),
             (
@@ -4723,12 +4399,10 @@ mod tests {
     #[test]
     fn pane_cells_skip_the_border_and_clamp_on_overshoot() {
         let rects = [(PaneId(1), Rect::new(0, 1, 20, 10))];
-        // The border ring belongs to drag-resize, not to the text grid.
         assert_eq!(pane_cell_at(&rects, 0, 1), None);
         assert_eq!(pane_cell_at(&rects, 1, 2), Some((PaneId(1), (0, 0))));
         assert_eq!(pane_cell_at(&rects, 18, 9), Some((PaneId(1), (17, 7))));
         assert_eq!(pane_cell_at(&rects, 19, 9), None);
-        // Dragging past an edge keeps selecting the last cell.
         assert_eq!(clamped_cell(rects[0].1, 200, 200), (17, 7));
         assert_eq!(clamped_cell(rects[0].1, 0, 0), (0, 0));
     }
@@ -4764,8 +4438,6 @@ mod tests {
             column: 12,
             ..over_copy
         };
-        // `None` deliberately falls through to the other pane's normal wheel
-        // handling instead of changing the copied pane's viewport.
         assert_eq!(
             copy_wheel_delta(&rects, PaneId(1), over_other_pane, 3),
             None
