@@ -2,7 +2,7 @@
 
 - Status: Accepted
 - Date: 2026-11-29
-- Code: `crates/kodade-cli-proto/src/lib.rs` (`ClientMessage::PromptAgent`, `PaneSnapshot.agent_generation`, `PaneSnapshot.activity_revision`, `NativeSession`), `crates/kodade-cli/src/automation.rs` (`prompt`, `has_fresh_activity`), `crates/kodade-cli/tests/agent_automation.rs`
+- Code: `crates/kodade-cli-proto/src/lib.rs` (`MAX_PROMPT_BYTES`, `ClientMessage::PromptAgent`, `PaneSnapshot.agent_generation`, `PaneSnapshot.activity_revision`, `NativeSession`), `crates/kodade-cli/src/automation.rs` (`prompt`, `has_fresh_activity`), `crates/kodade-cli/tests/agent_automation.rs`
 
 ## Context
 Scripts send prompts to agent panes. A query followed by a write leaves a gap
@@ -35,7 +35,9 @@ a new prompt.
 - A prompt is written under one PTY writer lock so concurrent scripts cannot
   interleave bracketed-paste frames. Bracketed paste inserts text without
   submitting, so the Enter goes in the same guarded write, making the whole
-  prompt one ordered PTY submission. Larger input should use files.
+  prompt one ordered PTY submission. The size cap, `MAX_PROMPT_BYTES` (64
+  KiB), is defined once in `kodade-cli-proto` and enforced by both the CLI and
+  the daemon. Larger input should use files.
 - `--wait` and `--until` accept a settled state only after fresh output or a
   transition to working: a repaint or echoed prompt is not enough, and a sticky
   Done baseline must not satisfy the next prompt. The revision counter keeps a

@@ -2,7 +2,7 @@ use anyhow::{anyhow, bail, Context, Result};
 use kodade_cli_proto::{
     decode, encode, server_message_name, AgentStateKind, ClientMessage, Event, LayoutSnapshot,
     PaneId, PaneSnapshot, QueryKind, ServerMessage, SessionFile, TabId, TabInfo, WorkspaceId,
-    WorkspaceInfo,
+    WorkspaceInfo, DETECTION_SCREEN_LINES,
 };
 use regex::Regex;
 use std::{
@@ -437,12 +437,10 @@ pub fn format_agents(layout: &LayoutSnapshot) -> String {
         .join("\n")
 }
 
-const EXPLAIN_LINES: usize = 8;
-
 pub fn format_explain(pane: &kodade_cli_proto::PaneSnapshot) -> String {
-    let window = bottom_lines(&pane.screen.contents, EXPLAIN_LINES);
+    let window = bottom_lines(&pane.screen.contents, DETECTION_SCREEN_LINES);
     format!(
-        "{}  {}\n{}\nmatched window (bottom {EXPLAIN_LINES} lines):\n{}",
+        "{}  {}\n{}\nmatched window (bottom {DETECTION_SCREEN_LINES} lines):\n{}",
         state_name(pane.state),
         pane.state_reason,
         pane.agent

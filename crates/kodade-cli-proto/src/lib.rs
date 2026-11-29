@@ -243,6 +243,8 @@ fn plugin_version_gt(required: &str, current: &str) -> Result<bool> {
 }
 
 pub const PROTOCOL_VERSION: u32 = 2;
+pub const MAX_PROMPT_BYTES: usize = 64 * 1024;
+pub const DETECTION_SCREEN_LINES: usize = 8;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TerminalColors {
