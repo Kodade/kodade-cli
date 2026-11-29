@@ -462,10 +462,6 @@ fn blocked_count(layout: &LayoutSnapshot) -> usize {
         .count()
 }
 
-#[allow(
-    clippy::undocumented_unsafe_blocks,
-    reason = "invariants recorded in the host-name-and-clock-via-libc ADR"
-)]
 fn hostname() -> &'static str {
     static HOST: OnceLock<String> = OnceLock::new();
     HOST.get_or_init(|| {
@@ -479,10 +475,6 @@ fn hostname() -> &'static str {
     })
 }
 
-#[allow(
-    clippy::undocumented_unsafe_blocks,
-    reason = "invariants recorded in the host-name-and-clock-via-libc ADR"
-)]
 fn local_hh_mm() -> String {
     unsafe {
         let now = libc::time(std::ptr::null_mut());

@@ -6,3 +6,6 @@ target/
 
 # macOS metadata
 .DS_Store
+
+# Python bytecode
+__pycache__/
