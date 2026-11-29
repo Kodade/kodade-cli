@@ -1,4 +1,3 @@
-//! Filesystem checks shared by public, hook, and handoff endpoints.
 use std::{
     fs, io,
     os::unix::fs::{DirBuilderExt, FileTypeExt, MetadataExt, PermissionsExt},
@@ -7,8 +6,6 @@ use std::{
 
 pub(crate) fn private_directory(path: &Path) -> io::Result<()> {
     use std::os::unix::fs::OpenOptionsExt;
-    // Reject redirected application/runtime ancestors. macOS system aliases
-    // (/tmp and /var) are OS-managed and expected in standard runtime paths.
     for ancestor in path.ancestors().skip(1) {
         if ancestor.as_os_str().is_empty() {
             continue;
@@ -27,7 +24,6 @@ pub(crate) fn private_directory(path: &Path) -> io::Result<()> {
             Err(e) => return Err(e),
         }
     }
-    // Only the dedicated leaf belongs to us. Never chmod user ancestors.
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent)?;
     }
@@ -47,7 +43,6 @@ pub(crate) fn private_directory(path: &Path) -> io::Result<()> {
             format!("unsafe private socket directory: {}", path.display()),
         ));
     }
-    // Migrate legacy 0755/0777 leaves without following a swapped symlink.
     directory.set_permissions(fs::Permissions::from_mode(0o700))?;
     let current = fs::symlink_metadata(path)?;
     if !current.is_dir() || current.dev() != m.dev() || current.ino() != m.ino() {
@@ -60,9 +55,7 @@ pub(crate) fn private_directory(path: &Path) -> io::Result<()> {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct Identity(u64, u64);
-/// Effective user id of the daemon, the owner every private path must have.
 pub(crate) fn effective_uid() -> u32 {
-    // SAFETY: geteuid takes no arguments, touches no memory and cannot fail.
     unsafe { libc::geteuid() }
 }
 
@@ -90,7 +83,6 @@ pub(crate) fn restrict(path: &Path) -> io::Result<()> {
     fs::set_permissions(path, fs::Permissions::from_mode(0o600))
 }
 
-/// Serialize competing cold starts from stale probing through binding.
 pub(crate) fn startup_lock(directory: &Path) -> io::Result<fs::File> {
     use std::os::{fd::AsRawFd, unix::fs::OpenOptionsExt};
     let file = fs::OpenOptions::new()
@@ -105,8 +97,6 @@ pub(crate) fn startup_lock(directory: &Path) -> io::Result<fs::File> {
     if !m.is_file() || m.uid() != effective_uid() || m.nlink() != 1 || m.mode() & 0o077 != 0 {
         return Err(io::Error::other("unsafe socket startup lock"));
     }
-    // SAFETY: the descriptor is owned by `file`, which outlives this call; the
-    // lock is released when the returned file is dropped.
     if unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } != 0 {
         return Err(io::Error::last_os_error());
     }

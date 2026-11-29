@@ -1,5 +1,3 @@
-//! Detached lifecycle hooks for enabled local extensions.
-
 use anyhow::{anyhow, bail, Context, Result};
 use kodade_cli_proto::{PluginEventHook, PluginManifest};
 use serde::Deserialize;
@@ -104,15 +102,9 @@ fn validate_manifest(manifest: &PluginManifest, id: &str, version: &str) -> Resu
     kodade_cli_proto::validate_plugin_manifest(manifest, env!("CARGO_PKG_VERSION"))
 }
 
-/// Reload on every event so disable, unlink, and manifest changes take effect
-/// without interrupting the daemon's live PTYs. A broken plugin is reported and
-/// skipped rather than preventing the session from starting.
 pub fn run(event: &str, session: String, socket: PathBuf, pane: Option<u64>) {
     let event = event.to_string();
     let Ok(runtime) = tokio::runtime::Handle::try_current() else {
-        // Snapshot-only callers in synchronous tests have no runtime. A real
-        // detached daemon always has one; skipping here avoids poisoning its
-        // shared state over an optional extension hook.
         eprintln!("Ködade plugin hook skipped outside Tokio runtime");
         return;
     };
@@ -180,8 +172,6 @@ async fn run_bounded_for(
     command: &mut tokio::process::Command,
     timeout: Duration,
 ) -> Result<(std::process::ExitStatus, Vec<u8>, Vec<u8>)> {
-    // SAFETY: the pre_exec closure only calls setpgid, which is async-signal-safe, and
-    // touches no locks, allocation or captured state after fork.
     unsafe {
         command.pre_exec(|| {
             if libc::setpgid(0, 0) == -1 {
@@ -207,8 +197,6 @@ async fn run_bounded_for(
             bail!("hook timed out after {} seconds", timeout.as_secs());
         }
     };
-    // A shell may exit while a background child still owns the output pipe.
-    // Hooks are bounded units of work, so no descendant may survive the hook.
     terminate_group(pid, libc::SIGTERM);
     settle_group(pid).await;
     let stdout = match tokio::time::timeout(KILL_GRACE, stdout_task).await {
@@ -268,7 +256,6 @@ fn log_lock() -> &'static Mutex<()> {
     VALUE.get_or_init(|| Mutex::new(()))
 }
 fn terminate_group(pid: i32, signal: i32) {
-    // SAFETY: scalar arguments; pid is our hook's process group, created by setpgid in pre_exec.
     unsafe {
         libc::kill(-pid, signal);
     }
@@ -281,7 +268,6 @@ async fn settle_group(pid: i32) {
     }
 }
 fn group_alive(pid: i32) -> bool {
-    // SAFETY: scalar arguments; signal 0 only probes for the group.
     unsafe {
         libc::kill(-pid, 0) == 0
             || std::io::Error::last_os_error().raw_os_error() == Some(libc::EPERM)

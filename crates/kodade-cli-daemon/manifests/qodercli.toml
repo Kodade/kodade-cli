@@ -1,4 +1,3 @@
-# Identification uses the documented Qoder CLI entrypoint only.
 name = "qodercli"
 display = "Qoder CLI"
 process = ["qodercli"]

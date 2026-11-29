@@ -1,5 +1,3 @@
-//! Pure pane-tree operations. Keeping these PTY-free makes the core testable.
-
 use kodade_cli_proto::{Direction, LayoutTree, PaneId, SplitAxis};
 
 const MIN_RATIO: f32 = 0.1;
@@ -23,7 +21,6 @@ pub fn split(tree: &mut LayoutTree, target: PaneId, axis: SplitAxis, new_pane: P
     }
 }
 
-/// Removes a leaf and collapses its parent; callers handle an empty root.
 pub fn close(tree: LayoutTree, target: PaneId) -> Option<LayoutTree> {
     match tree {
         LayoutTree::Leaf { pane } => (pane != target).then_some(LayoutTree::Leaf { pane }),
@@ -64,7 +61,6 @@ pub fn contains(tree: &LayoutTree, target: PaneId) -> bool {
     }
 }
 
-/// Exchanges two leaves in place, wherever they sit in the tree.
 pub fn swap(tree: &mut LayoutTree, a: PaneId, b: PaneId) -> bool {
     if a == b || !contains(tree, a) || !contains(tree, b) {
         return false;
@@ -88,7 +84,6 @@ fn swap_inner(tree: &mut LayoutTree, a: PaneId, b: PaneId) {
     }
 }
 
-/// Resets every split ratio so sibling panes get equal space.
 pub fn equalize(tree: &mut LayoutTree) {
     if let LayoutTree::Split {
         ratio,
@@ -103,7 +98,6 @@ pub fn equalize(tree: &mut LayoutTree) {
     }
 }
 
-/// Next / previous leaf in tree order, wrapping at the ends.
 pub fn cycle(tree: &LayoutTree, current: PaneId, forward: bool) -> Option<PaneId> {
     let mut panes = Vec::new();
     leaves(tree, &mut panes);
@@ -299,7 +293,6 @@ mod tests {
             Some(PaneId(2))
         );
     }
-    /// `1 | (2 / (3 | 4))` — three levels deep, uneven ratios.
     fn nested() -> LayoutTree {
         LayoutTree::Split {
             axis: SplitAxis::Horizontal,
@@ -326,7 +319,6 @@ mod tests {
         let mut order = Vec::new();
         leaves(&tree, &mut order);
         assert_eq!(order, vec![PaneId(4), PaneId(2), PaneId(3), PaneId(1)]);
-        // Unknown panes and self-swaps are no-ops.
         assert!(!swap(&mut tree, PaneId(1), PaneId(1)));
         assert!(!swap(&mut tree, PaneId(1), PaneId(99)));
     }
@@ -372,7 +364,6 @@ mod tests {
         assert_eq!(cycle(&tree, PaneId(4), true), Some(PaneId(1)));
         assert_eq!(cycle(&tree, PaneId(1), false), Some(PaneId(4)));
         assert_eq!(cycle(&tree, PaneId(99), true), None);
-        // A single pane cycles to itself.
         assert_eq!(cycle(&leaf(7), PaneId(7), true), Some(PaneId(7)));
     }
 

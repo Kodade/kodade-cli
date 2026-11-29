@@ -1,5 +1,3 @@
-//! A bounded Kitty graphics store. Escape commands never reach the host terminal.
-
 mod media;
 
 use std::collections::{BTreeMap, HashSet};
@@ -23,8 +21,6 @@ pub struct NormalizedByte {
     pub byte: u8,
 }
 
-/// Decodes Unicode scalars alongside vt100. This keeps Kitty placeholder
-/// metadata intact even though the visible terminal receives a blank cell.
 #[derive(Default)]
 pub struct UnicodeTracker {
     parser: vte::Parser,
@@ -74,8 +70,6 @@ impl UnicodeTracker {
         if self.chars.1 || standalone {
             self.pending.clear();
             self.overflow = false;
-            // OSC/DCS dispatch at ESC finishes the string, leaving the parser
-            // inside the new escape sequence until the next byte arrives.
             if byte == 27 {
                 self.pending.push(byte);
             }
@@ -108,8 +102,6 @@ pub struct UnicodeHandoff {
     pending: Vec<u8>,
 }
 
-// Kitty's ordered row/column diacritic table. Its index, rather than the
-// codepoint value, is the image-grid coordinate.
 const KITTY_DIACRITICS: &[u32] = &[
     0x0305, 0x030D, 0x030E, 0x0310, 0x0312, 0x033D, 0x033E, 0x033F, 0x0346, 0x034A, 0x034B, 0x034C,
     0x0350, 0x0351, 0x0352, 0x0357, 0x035B, 0x0363, 0x0364, 0x0365, 0x0366, 0x0367, 0x0368, 0x0369,
@@ -145,9 +137,6 @@ pub fn kitty_diacritic_index(c: char) -> Option<u32> {
         .map(|index| index as u32)
 }
 
-/// vt100 treats Kitty's dedicated placeholder as a combining character. Keep
-/// its style but substitute a blank one-cell glyph so its grid position stays
-/// observable by the renderer.
 pub fn normalize_unicode_placeholders(pending: &mut Vec<u8>, text: &[u8]) -> Vec<NormalizedByte> {
     let mut normalized = Vec::with_capacity(text.len());
     for &byte in text {
@@ -321,7 +310,6 @@ pub struct Decoder {
 }
 
 impl Decoder {
-    /// The APC prefix and terminator may both straddle PTY reads.
     pub fn feed(&mut self, bytes: &[u8]) -> Vec<Token> {
         let mut tokens = Vec::new();
         let mut text = Vec::new();
@@ -390,8 +378,6 @@ pub struct Store {
     revision: u64,
     next_image: u32,
     next_placement: u32,
-    /// Placeholder cells use logical rows: zero is the live viewport's top,
-    /// negative rows are retained normal-screen history.
     virtual_cells: BTreeMap<(bool, i32, u16), VirtualCell>,
     last_virtual_cell: Option<(bool, i32, u16)>,
 }
@@ -400,7 +386,6 @@ pub struct Store {
 struct StoredPlacement {
     alternate: bool,
     placement: ImagePlacement,
-    /// A virtual placement gets its visible geometry from Unicode placeholders.
     virtual_placement: bool,
     parent: Option<(u32, u32)>,
     relative_offset: (i32, i32),
@@ -429,7 +414,6 @@ pub struct Outcome {
     pub advance: Option<(u16, u16)>,
 }
 
-/// Observe only controls that move images, using vt100's own parser grammar.
 #[derive(Default)]
 pub struct Tracker {
     parser: vte::Parser,
@@ -660,7 +644,6 @@ impl Tracker {
     }
 }
 
-/// Bounded graphics and unfinished escape input carried across a live handoff.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub(crate) struct HandoffState {
     store: HandoffStore,
@@ -669,8 +652,6 @@ pub(crate) struct HandoffState {
     pending_text: Vec<u8>,
 }
 
-/// The JSON handoff format cannot encode tuple map keys. Keep Store optimized
-/// for terminal updates and serialize its sparse virtual grid as explicit rows.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 struct HandoffStore {
     images: BTreeMap<u32, ImageData>,
@@ -780,9 +761,6 @@ impl HandoffState {
 }
 
 impl Store {
-    /// Keep virtual cells in the same logical coordinate space as vt100 after
-    /// its active grid moves rows during a resize. The inactive grid has no
-    /// observable cursor delta, so its placeholders are conservatively reset.
     pub fn resize_virtual_cells(&mut self, active: bool, row_delta: i32, rows: u16, cols: u16) {
         self.virtual_cells = self
             .virtual_cells
@@ -1066,8 +1044,6 @@ impl Store {
     }
 
     fn resolve_relative(&self, mut visible: Vec<ImagePlacement>) -> Vec<ImagePlacement> {
-        // Keep every virtual cell render entry. Relative placements use the
-        // top-left visible placeholder as their parent anchor.
         let mut anchors: BTreeMap<(u32, u32), ImagePlacement> = BTreeMap::new();
         for p in &visible {
             anchors
@@ -1115,8 +1091,6 @@ impl Store {
         visible
     }
 
-    /// A terminal erase removes the text cells, while virtual placement
-    /// definitions survive for a later placeholder redraw.
     pub fn clear_screen(&mut self, alternate: bool) {
         self.placements
             .retain(|entry| entry.alternate != alternate || entry.virtual_placement);
@@ -1187,7 +1161,7 @@ impl Store {
             }),
             _ => self.clear_screen(alternate),
         }
-        let _ = (height, width); // dimensions document the VT erase boundary.
+        let _ = (height, width);
         self.last_virtual_cell = None;
     }
 
@@ -1492,7 +1466,6 @@ impl Store {
                         entry.placement.image == id
                             && (placement == 0 || entry.placement.placement == placement)
                     });
-                    // A named image can be deleted even before it is placed.
                     affected.insert(id);
                     affected
                 }
@@ -1565,9 +1538,6 @@ impl Store {
                 }
                 id = self.next_image;
             }
-            // `a=T` transfers and places in one command. Validate every
-            // placement failure before replacing image data so a rejected
-            // crop/quota request is atomic from the pane's perspective.
             if action == "T" {
                 let spec = PlacementSpec::parse(&params, width, height)?;
                 let placement = number(&params, "p", 0)?;
@@ -1596,9 +1566,6 @@ impl Store {
             {
                 bail!("pane image quota exceeded; delete unused images");
             }
-            // Re-transmitting an image deletes its old placements. Remove
-            // descendants too: relative placements have their parent's
-            // lifetime, even when they belong to another image.
             let deleted_images = self.delete_matching(|entry| entry.placement.image == id);
             let used_images: HashSet<_> = self
                 .placements
@@ -1678,7 +1645,6 @@ impl Store {
     }
 }
 
-/// Validate a placement completely before changing the retained image/placement.
 struct PlacementSpec {
     cols: u16,
     rows: u16,
@@ -1718,8 +1684,6 @@ impl PlacementSpec {
         if width == 0 || height == 0 {
             bail!("crop lies outside image");
         }
-        // PTY cell pixels are unspecified. Use 8x16 consistently when either
-        // dimension is automatic, preserving the crop's aspect ratio.
         let cols = number(params, "c", 0)?;
         let rows = number(params, "r", 0)?;
         let (cols, rows) = match (cols, rows) {
@@ -1995,7 +1959,6 @@ mod tests {
     #[test]
     fn zlib_pixels_are_decoded_before_storage_and_bad_streams_preserve_the_image() {
         let mut store = Store::default();
-        // RFC 1950 stream for the RGB pixel [255, 0, 128].
         let compressed = b"eJz7z9AAAAOAAYA=".to_vec();
         let mut frame = b"a=T,f=24,s=1,v=1,i=7,o=z;".to_vec();
         frame.extend(&compressed);
@@ -2074,7 +2037,6 @@ mod tests {
         );
         let mut store = Store::default();
         let outcome = store.command(frame.as_bytes(), (0, 0), false);
-        // Always clean the fixture even on the red run.
         let reopened = unsafe { libc::shm_open(name.as_ptr(), libc::O_RDONLY, 0) };
         if reopened >= 0 {
             unsafe {
@@ -2384,7 +2346,6 @@ mod tests {
         store.command(b"a=p,i=7,p=1,c=1,r=1,C=1", (1, 2), false);
         store.command(b"a=p,i=8,p=1,c=1,r=1,P=7,Q=1,H=2,V=1", (9, 9), false);
         store.command(b"a=p,i=9,p=1,c=1,r=1,P=8,Q=1,H=1,V=1", (9, 9), false);
-        // Replacing an intermediate placement moves it after its child in storage.
         store.command(b"a=p,i=8,p=1,c=1,r=1,P=7,Q=1,H=3,V=1", (9, 9), false);
         let visible = store.placements(false, 0);
         let grandchild = visible.iter().find(|p| p.image == 9).unwrap();
