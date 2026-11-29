@@ -1,0 +1,32 @@
+
+ pi v0.73.1
+ escape interrupt · ctrl+c/ctrl+d clear/exit · / commands · ! bash · ctrl+o more
+ Press ctrl+o to show full startup help and loaded resources.
+
+ Pi can explain its own features and look up its docs. Ask it how to use or extend Pi.
+
+
+[Context]
+  /home/user/AGENTS.md
+
+[Skills]
+  none
+
+
+────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+ Update Available
+ New version 1.7.0 is available. Run pi update
+ Changelog: https://github.com/badlogic/pi-mono/blob/main/packages/coding-agent/CHANGELOG.md
+────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+
+
+ hello
+
+
+ ⠹ Working...
+
+────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+
+────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+/work/proj-pi
+0.0%/128k (auto)                                                                                                    mock

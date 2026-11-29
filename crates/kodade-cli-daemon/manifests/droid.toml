@@ -2,3 +2,7 @@ name = "droid"
 display = "Droid"
 process = ["droid"]
 title = ["Droid", "Factory"]
+
+[[rule]]
+state = "blocked"
+any = ["Yes, allow", "Yes, and always allow", "No, cancel all"]

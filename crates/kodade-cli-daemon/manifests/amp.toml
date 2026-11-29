@@ -1,3 +1,7 @@
 name = "amp"
 display = "Amp"
 process = ["amp"]
+
+[[rule]]
+state = "blocked"
+any = ["Allow All for This Session", "Reject with feedback"]

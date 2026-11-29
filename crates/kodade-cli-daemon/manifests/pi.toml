@@ -1,3 +1,7 @@
 name = "pi"
 display = "Pi"
 process = ["pi"]
+
+[[rule]]
+state = "working"
+any = ["Working..."]

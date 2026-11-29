@@ -105,11 +105,11 @@ Ködade bundles 24 manifests and ships lifecycle adapters for 17 agents.
 
 Built-ins are source files in
 `crates/kodade-cli-daemon/manifests/` and are embedded into the binary by
-`crates/kodade-cli-daemon/src/manifest.rs`. "Verified" means the process,
-title, and screen strings were checked against a real local session;
-"unverified" manifests were sourced from the CLI's public docs (the source URL
-is noted at the top of each file) and ship with process/title identification
-only — no screen rules — until a real session confirms their prompt strings.
+`crates/kodade-cli-daemon/src/manifest.rs`. "Verified" means the process, title, and screen strings were checked against a
+real local session or literal strings in the agent's shipped artifact or
+official source; the per-agent evidence is in
+[ADR 0012](adr/0012-manifests-identify-by-process-only.md). Manifests without
+confirmed prompt strings ship process/title identification only.
 
 Verified:
 
@@ -119,18 +119,18 @@ Verified:
 - OpenCode (`opencode.toml`) — blocked/working rules
 - Gemini CLI (`gemini-cli.toml`) — blocked rule, `resume = "gemini --resume latest"`
 - Aider (`aider.toml`) — blocked rule
+- Qwen Code (`qwen-code.toml`) — blocked/working rules
+- Pi (`pi.toml`) — working rule
+- Cline (`cline.toml`) — blocked rule
+- Kimi CLI (`kimi.toml`) — blocked/working rules
+- Hermes (`hermes.toml`) — blocked/working rules
+- GitHub Copilot CLI (`copilot.toml`) — blocked rule (folder trust)
+- Amp (`amp.toml`) — blocked rule
+- Cursor CLI (`cursor-agent.toml`) — blocked/working rules
+- Droid / Factory (`droid.toml`) — blocked rule
 
 Identification-only (no screen rules):
 
-- Cursor CLI (`cursor-agent.toml`)
-- GitHub Copilot CLI (`copilot.toml`)
-- Cline (`cline.toml`)
-- Amp (`amp.toml`)
-- Droid / Factory (`droid.toml`)
-- Kimi CLI (`kimi.toml`)
-- Qwen Code (`qwen-code.toml`)
-- Pi (`pi.toml`)
-- Hermes (`hermes.toml`)
 - Antigravity (`antigravity.toml`)
 - Devin (`devin.toml`)
 - Kilo Code (`kilo.toml`)

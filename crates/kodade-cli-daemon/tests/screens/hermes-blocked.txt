@@ -1,0 +1,40 @@
+│  ⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠈⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀                           email: email-inbox-triage, himalaya                        │
+│                                                           media: youtube-content                                     │
+│  mock · Nous Research                                     note-taking: obsidian                                      │
+│  /work/proj-he…  productivity: document-to-action-items, +8 more            │
+│  Session: 6620dbb4                                        research: arxiv, competitor-news-monitor,                  │
+│                                                           grounded-citations                                         │
+│                                                           social-media: xurl                                         │
+│                                                           software-development: codebase-inspection, dogfood, +6     │
+│                                                           more                                                       │
+│                                                           web: blocked-page-recovery                                 │
+│                                                                                                                      │
+│                                                           19 tools · 40 skills · /help for commands                  │
+╰──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╯
+
+Welcome to Hermes Agent! Type your message or /help for commands.
+✦ Tip: BlueBubbles brings iMessage to Hermes via a local macOS server.
+
+
+
+────────────────────────────────────────
+❯ hello
+────────────────────────────────────────
+╭────────────────────────────────────────────────╮
+│ ⚠ │
+│                                                │
+│ rm -rf ./kodade-probe-dir                      │
+│                                                │
+│ ❯ 1. Allow once                                │
+│   2. Allow for this session                    │
+│   3. Add to permanent allowlist                │
+│   4. Deny                                      │
+│                                                │
+│ recursive delete                               │
+╰────────────────────────────────────────────────╯
+
+  ↑/↓ to select, Enter to confirm  (293s)
+── ⠧ 💻 rm -rf ./kodade-probe-dir · 21s ──────────────────────────────────────────────────────────────────────── hello ─
+⚠ ❯
+────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+ ☤ mock · 0/256K · [░░░░░░░░░░] 0% · 1m · ⏱ 20s · /work/proj-hermes
