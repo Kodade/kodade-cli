@@ -817,7 +817,6 @@ dependencies = [
 name = "kodade-cli-proto"
 version = "0.3.1"
 dependencies = [
- "anyhow",
  "serde",
  "serde_json",
 ]
