@@ -36,6 +36,10 @@ unique within one machine.
   snapshot but only seeds ids it has not seen yet (`seeded_ids`), so a workspace
   that first appears later is still reconciled while ones the user has since
   toggled are left alone. Ids for workspaces that have gone away are dropped.
+- State writes are not silent: `State::save`, `State::set_collapsed` and
+  `help::mark_seen` return `io::Result`, the app shows a status-bar notice
+  (`App::report_state_write`) and keeps running, and `doctor` reports an
+  unwritable state path as a warning. Losing UI memory never blocks the UI.
 - Collapse state is keyed by endpoint (`collapsed_by_endpoint`) because daemon
   workspace ids are only unique within one machine.
 

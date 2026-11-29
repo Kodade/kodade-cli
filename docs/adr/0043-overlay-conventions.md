@@ -18,10 +18,14 @@ welcome must not overlap.
   on screen.
 - Arrows and ctrl+n / ctrl+p always move the selection; `j` / `k` only when the
   overlay has no filter.
+- `render_overlay` and `render_picker` share one row renderer (`render_rows`). A
+  picker row adds a leading state dot and dims unselected hints; both cap a hint
+  at half the row so it cannot consume the label.
 - Widths are display cells so wide labels cannot overflow the border, and a
   recognisable action label is preserved on narrow terminals: a long secondary
   hint must not consume the interactive row.
 
 ## Consequences
-Tests cover the window, click mapping, the surviving right border and ctrl+n/p
+`truncate_ellipsis` cuts by display width too, so wide characters never exceed
+their column budget. Tests cover the window, click mapping, the surviving right border and ctrl+n/p
 while filtering.
