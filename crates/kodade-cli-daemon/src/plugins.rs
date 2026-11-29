@@ -99,7 +99,10 @@ fn validate_manifest(manifest: &PluginManifest, id: &str, version: &str) -> Resu
     if manifest.id != id || manifest.version != version {
         bail!("plugin registry metadata does not match manifest for {id}");
     }
-    kodade_cli_proto::validate_plugin_manifest(manifest, env!("CARGO_PKG_VERSION"))
+    Ok(kodade_cli_proto::validate_plugin_manifest(
+        manifest,
+        env!("CARGO_PKG_VERSION"),
+    )?)
 }
 
 pub fn run(event: &str, session: String, socket: PathBuf, pane: Option<u64>) {

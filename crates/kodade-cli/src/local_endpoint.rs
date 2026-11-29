@@ -62,7 +62,7 @@ pub fn spawn(
                             return Ok(message);
                         }
                         let line = connection.lines.next_line().await?.context("local endpoint disconnected")?;
-                        decode::<ServerMessage>(line.as_bytes())
+                        Ok::<ServerMessage, anyhow::Error>(decode::<ServerMessage>(line.as_bytes())?)
                     } => {
                         let message = message?;
                         let update = match message {
