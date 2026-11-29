@@ -542,6 +542,34 @@ impl Drop for Pane {
 struct ReaderControl {
     state: Mutex<ReaderState>,
     changed: Condvar,
+    wake: ReaderWake,
+}
+
+struct ReaderWake {
+    signal: std::os::unix::net::UnixStream,
+    listen: std::os::unix::net::UnixStream,
+}
+
+impl ReaderWake {
+    fn new() -> std::io::Result<Self> {
+        let (signal, listen) = std::os::unix::net::UnixStream::pair()?;
+        signal.set_nonblocking(true)?;
+        listen.set_nonblocking(true)?;
+        Ok(Self { signal, listen })
+    }
+
+    fn notify(&self) {
+        let _pending_wake_is_enough = (&self.signal).write(&[1]);
+    }
+
+    fn drain(&self) {
+        let mut bytes = [0_u8; 64];
+        while matches!((&self.listen).read(&mut bytes), Ok(count) if count > 0) {}
+    }
+
+    fn descriptor(&self) -> RawFd {
+        self.listen.as_raw_fd()
+    }
 }
 
 struct ReaderState {
@@ -551,26 +579,24 @@ struct ReaderState {
 }
 
 impl ReaderControl {
-    fn new() -> Self {
-        Self {
-            state: Mutex::new(ReaderState {
-                paused: false,
-                acknowledged: false,
-                shutdown: false,
-            }),
-            changed: Condvar::new(),
-        }
+    fn new() -> std::io::Result<Self> {
+        Self::with_paused(false)
     }
 
-    fn paused() -> Self {
-        Self {
+    fn paused() -> std::io::Result<Self> {
+        Self::with_paused(true)
+    }
+
+    fn with_paused(paused: bool) -> std::io::Result<Self> {
+        Ok(Self {
             state: Mutex::new(ReaderState {
-                paused: true,
+                paused,
                 acknowledged: false,
                 shutdown: false,
             }),
             changed: Condvar::new(),
-        }
+            wake: ReaderWake::new()?,
+        })
     }
 
     fn pause(&self, timeout: Duration) -> Result<()> {
@@ -581,6 +607,7 @@ impl ReaderControl {
         state.paused = true;
         state.acknowledged = false;
         self.changed.notify_all();
+        self.wake.notify();
         let (state, _) = self
             .changed
             .wait_timeout_while(state, timeout, |state| {
@@ -607,6 +634,7 @@ impl ReaderControl {
             state.shutdown = true;
             state.paused = false;
             self.changed.notify_all();
+            self.wake.notify();
         }
     }
 
@@ -4323,7 +4351,7 @@ impl Pane {
         }
         let parser = Arc::new(Mutex::new(restored_parser));
         let last_output = Arc::new(Mutex::new(Instant::now()));
-        let reader_control = Arc::new(ReaderControl::new());
+        let reader_control = Arc::new(ReaderControl::new()?);
         read_pty(
             reader,
             Arc::clone(&parser),
@@ -4567,7 +4595,7 @@ impl Pane {
                 .unwrap_or_else(Instant::now),
         ));
         let context_file = runtime.context_file.map(ContextFile::import).transpose()?;
-        let reader_control = Arc::new(ReaderControl::paused());
+        let reader_control = Arc::new(ReaderControl::paused()?);
         read_pty(
             reader,
             Arc::clone(&parser),
@@ -5194,19 +5222,28 @@ fn read_pty(
             if !control.wait_if_paused() {
                 break;
             }
-            let mut ready = libc::pollfd {
-                fd: reader.as_raw_fd(),
-                events: libc::POLLIN,
-                revents: 0,
-            };
-            let polled = unsafe { libc::poll(&mut ready, 1, 50) };
+            let mut ready = [
+                libc::pollfd {
+                    fd: reader.as_raw_fd(),
+                    events: libc::POLLIN,
+                    revents: 0,
+                },
+                libc::pollfd {
+                    fd: control.wake.descriptor(),
+                    events: libc::POLLIN,
+                    revents: 0,
+                },
+            ];
+            let polled = unsafe { libc::poll(ready.as_mut_ptr(), 2, -1) };
             if polled < 0 {
                 if std::io::Error::last_os_error().kind() == std::io::ErrorKind::Interrupted {
                     continue;
                 }
                 break;
             }
-            if polled == 0 {
+            let [ready, wake] = ready;
+            if wake.revents != 0 {
+                control.wake.drain();
                 continue;
             }
             if ready.revents & libc::POLLIN == 0 {
@@ -7490,7 +7527,7 @@ mod tests {
 
     #[test]
     fn paused_reader_shutdown_wakes_without_hanging() {
-        let control = Arc::new(ReaderControl::new());
+        let control = Arc::new(ReaderControl::new().expect("reader control"));
         let reader = Arc::clone(&control);
         let worker = std::thread::spawn(move || reader.wait_if_paused());
         let _ = worker.join();
@@ -7504,6 +7541,54 @@ mod tests {
             .expect("reader paused");
         control.shutdown();
         assert!(!worker.join().expect("reader thread joins"));
+    }
+
+    fn wake_is_readable(control: &ReaderControl) -> bool {
+        let mut ready = libc::pollfd {
+            fd: control.wake.descriptor(),
+            events: libc::POLLIN,
+            revents: 0,
+        };
+        unsafe { libc::poll(&mut ready, 1, 0) == 1 }
+    }
+
+    #[test]
+    fn pause_and_shutdown_wake_a_reader_blocked_in_poll() {
+        let control = ReaderControl::new().expect("reader control");
+        assert!(!wake_is_readable(&control));
+        let _ = control.pause(Duration::ZERO);
+        assert!(wake_is_readable(&control));
+        control.wake.drain();
+        assert!(!wake_is_readable(&control));
+        control.shutdown();
+        assert!(wake_is_readable(&control));
+    }
+
+    #[tokio::test]
+    async fn silent_reader_acknowledges_pause_and_exits_on_shutdown() {
+        let (local, mut peer) = std::os::unix::net::UnixStream::pair().expect("socket pair");
+        local.set_nonblocking(true).expect("nonblocking reader");
+        let control = Arc::new(ReaderControl::new().expect("reader control"));
+        let (updates, _) = broadcast::channel(1);
+        read_pty(
+            fs::File::from(OwnedFd::from(local)),
+            Arc::new(Mutex::new(pty_parser(4, 20, 10, PtyCallbacks::default()))),
+            Arc::new(Mutex::new(Instant::now())),
+            Arc::new(Mutex::new(
+                Box::new(std::io::sink()) as Box<dyn Write + Send>
+            )),
+            updates,
+            Arc::clone(&control),
+            Arc::new(AtomicU64::new(0)),
+        );
+        control
+            .pause(Duration::from_secs(5))
+            .expect("silent reader acknowledges pause");
+        control.resume();
+        control.shutdown();
+        peer.set_read_timeout(Some(Duration::from_secs(5)))
+            .expect("read deadline");
+        assert_eq!(peer.read(&mut [0_u8; 1]).expect("reader closes its end"), 0);
     }
 
     #[tokio::test]
@@ -8537,8 +8622,12 @@ mod tests {
             .unwrap();
     }
 
+    const FIXTURE_TEXT_DEADLINE: Duration = Duration::from_secs(10);
+    const NOTIFICATION_DEADLINE: Duration = Duration::from_secs(10);
+
     async fn wait_for_fixture_text(session: &Session, id: PaneId, expected: &str) {
-        let deadline = Instant::now() + Duration::from_secs(2);
+        let deadline = tokio::time::Instant::now() + FIXTURE_TEXT_DEADLINE;
+        let mut pane_output = session.updates.subscribe();
         loop {
             let (text, _) = session
                 .read_pane_text(id, true, None)
@@ -8546,7 +8635,8 @@ mod tests {
             if text.lines().any(|line| line.trim_end() == expected) {
                 return;
             }
-            if Instant::now() >= deadline {
+            let woke = tokio::time::timeout_at(deadline, pane_output.recv()).await;
+            if woke.is_err() {
                 let panes = session.panes.lock().expect("panes");
                 let pane = &panes[&id];
                 let mut child = pane.child.lock().expect("child");
@@ -8557,7 +8647,6 @@ mod tests {
                     "pane {id:?} waiting for {expected:?}; child={status:?}; transcript={text:?}"
                 );
             }
-            tokio::time::sleep(Duration::from_millis(10)).await;
         }
     }
 
@@ -9077,7 +9166,7 @@ mod tests {
             .await
             .expect("report blocked");
 
-        let notification = tokio::time::timeout(Duration::from_secs(1), async {
+        let notification = tokio::time::timeout(NOTIFICATION_DEADLINE, async {
             loop {
                 if let ServerMessage::Notification(notification) =
                     next_server_message(&mut lines).await
@@ -9087,7 +9176,7 @@ mod tests {
             }
         })
         .await
-        .expect("notification arrives within 1s");
+        .expect("notification reaches the attached client");
         assert_eq!(notification.pane, pane);
         assert_eq!(notification.state, AgentStateKind::Blocked);
 

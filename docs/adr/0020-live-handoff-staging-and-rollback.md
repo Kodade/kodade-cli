@@ -41,6 +41,13 @@ the unsafe descriptor invariants are [0023](0023-descriptor-and-poll-unsafe-inva
   knows no read is in flight. `read_pty` re-checks for a pause that arrived while
   `poll` was asleep and acknowledges it before consuming the readable bytes.
   `ReaderControl` returns false once teardown begins.
+- Reader wake: `read_pty` polls the PTY and a private wake socket (`ReaderWake`)
+  with no timeout. `pause` and `shutdown` write one byte to the wake socket
+  after changing the shared state, so an idle reader acknowledges at once
+  instead of on a timer tick. The state under the lock stays authoritative; the
+  byte only wakes `poll`, so a full or stale wake buffer is harmless and is
+  drained before the state is re-checked. The PTY descriptor flags are never
+  changed for this.
 - Capture: layout ids and runtime state are snapshotted only after every source
   reader has acknowledged its pause. Each pane captures only bounded,
   replayable terminal state. `CapturedHandoff` is the rollback authority: dropping

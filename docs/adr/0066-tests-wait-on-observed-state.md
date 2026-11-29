@@ -2,7 +2,7 @@
 
 - Status: Accepted
 - Date: 2026-11-29
-- Code: `crates/kodade-cli-daemon/src/lib.rs` (`mod tests`), `scripts/handoff-tui-smoke.py`, `scripts/terminal-colors-tui-smoke.py`, `scripts/terminal-keyboard-tui-smoke.py`, `scripts/terminal-links-tui-smoke.py`, `scripts/terminal_frames.py`, `scripts/smoke-test.py`, `scripts/startup-directory-tui-smoke.py`, `scripts/history-smoke-test.py`, `scripts/plugin-smoke.sh`, `scripts/plugin-context-tui-smoke.py`, `.github/workflows/release.yml` (checksum step)
+- Code: `crates/kodade-cli-daemon/src/lib.rs` (`mod tests`, `wait_for_fixture_text`), `crates/kodade-cli/tests/agent_automation.rs` (`prompt_when_guard_ready`), `scripts/handoff-tui-smoke.py`, `scripts/terminal-colors-tui-smoke.py`, `scripts/terminal-keyboard-tui-smoke.py`, `scripts/terminal-links-tui-smoke.py`, `scripts/terminal_frames.py`, `scripts/smoke-test.py`, `scripts/startup-directory-tui-smoke.py`, `scripts/history-smoke-test.py`, `scripts/plugin-smoke.sh`, `scripts/plugin-context-tui-smoke.py`, `.github/workflows/release.yml` (checksum step)
 
 ## Context
 The daemon tests and the smoke scripts race real daemons, PTYs, login shells and
@@ -23,8 +23,10 @@ times:
 - The keyboard recorder publishes its raw and hex views in separate writes, so
   the smoke waits until both report the same complete capture rather than
   accepting raw bytes while the matching hex write is still racing.
-- Shell exit can outlive the CLI reply, so `smoke-test.py` keeps shell history
-  outside the temporary `HOME`.
+- Shell exit can outlive the CLI reply, so `smoke-test.py` and
+  `handoff-tui-smoke.py` keep shell history outside the temporary `HOME`. A pane
+  shell can still be writing `.bash_history` (macOS `/bin/sh`) after
+  `kill-session` returns and while the temporary directory is being removed.
 - Detach can finish between the predicate and the exit check
   (`startup-directory-tui-smoke.py`).
 - The history smoke stops its daemon with SIGTERM, which reaches only the daemon
@@ -53,6 +55,16 @@ times:
   assertions.
 - Retain the original master and wait handle when testing adopted-pane cleanup,
   since closing the imported master alone cannot end the process.
+- Daemon tests that wait for child output re-read the pane each time the
+  session's update channel fires, bounded by a named deadline constant
+  (`FIXTURE_TEXT_DEADLINE`, `NOTIFICATION_DEADLINE`), never on a sleep tick.
+- Agent automation tests do not sleep out the process-metadata cache
+  ([0013](0013-git-and-process-metadata-cache.md)) after a pane starts. A fresh
+  pane's cached identity can lag the guard's fresh one, and the daemon then
+  rejects the prompt without writing anything
+  ([0011](0011-guarded-agent-prompts.md)). `prompt_when_guard_ready` repeats
+  the prompt only on that rejection, so the daemon itself reports when the
+  guard is ready.
 
 ## Consequences
 Replacing the smoke waits with sleeps makes the smokes flaky under load and on
