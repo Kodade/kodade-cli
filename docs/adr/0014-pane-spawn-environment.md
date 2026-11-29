@@ -2,7 +2,7 @@
 
 - Status: Accepted
 - Date: 2026-11-29
-- Code: `crates/kodade-cli-daemon/src/lib.rs` (`Pane::spawn`, `Workspace` (`env`)), `crates/kodade-cli-proto/src/lib.rs` (`WorkspaceInfo`/`SessionFile` env)
+- Code: `crates/kodade-cli-daemon/src/lib.rs` (`Pane::spawn`, `SpawnSpec`, `Workspace` (`env`)), `crates/kodade-cli-proto/src/lib.rs` (`WorkspaceInfo`/`SessionFile` env)
 
 ## Context
 Panes host official agent CLIs that must keep their own environment and

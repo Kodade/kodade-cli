@@ -9,6 +9,7 @@ use std::{
 
 const BIN: &str = env!("CARGO_BIN_EXE_kodade-cli");
 static NEXT_HARNESS: AtomicU64 = AtomicU64::new(0);
+const GUARD_READY_DEADLINE: Duration = Duration::from_secs(10);
 
 struct Harness {
     root: PathBuf,
@@ -117,6 +118,23 @@ impl Harness {
         }
     }
 
+    fn prompt_when_guard_ready(&self, args: &[&str]) -> (Output, Duration) {
+        let deadline = Instant::now() + GUARD_READY_DEADLINE;
+        loop {
+            let started = Instant::now();
+            let output = self.command(args);
+            let stale_guard = String::from_utf8_lossy(&output.stderr)
+                .contains("was replaced; resolve the target again");
+            if !stale_guard {
+                return (output, started.elapsed());
+            }
+            assert!(
+                Instant::now() < deadline,
+                "prompt guard never matched the pane's settled identity"
+            );
+        }
+    }
+
     fn pane_id(&self, target: &str) -> u64 {
         let output = self.command(["agent", "read", target, "--json"]);
         assert!(output.status.success(), "agent read must succeed");
@@ -164,14 +182,13 @@ fn prompt_wait_requires_new_lifecycle_and_rejects_bad_targets() {
         "printf '\\033]0;Codex\\007'; while IFS= read -r line; do \"$KODADE_BIN\" -s \"$KODADE_SESSION\" agent report \"$KODADE_PANE\" working; printf 'reply:%s\\n' \"$line\"; \"$KODADE_BIN\" -s \"$KODADE_SESSION\" agent report \"$KODADE_PANE\" done; done",
     );
     harness.wait_for_agent("Codex");
-    thread::sleep(Duration::from_millis(2100));
     let pane = harness.pane_id("Codex");
 
     assert!(harness
         .command(["agent", "report", &pane.to_string(), "done"])
         .status
         .success());
-    let output = harness.command([
+    let (output, _) = harness.prompt_when_guard_ready(&[
         "agent",
         "prompt",
         "Codex",
@@ -200,9 +217,7 @@ fn prompt_wait_requires_new_lifecycle_and_rejects_bad_targets() {
         "printf '\\033]0;Claude\\007'; IFS= read -r ignored; sleep 10",
     );
     harness.wait_for_agent("Claude Code");
-    thread::sleep(Duration::from_millis(2100));
-    let started = Instant::now();
-    let timed_out = harness.command([
+    let (timed_out, elapsed) = harness.prompt_when_guard_ready(&[
         "agent",
         "prompt",
         "Claude Code",
@@ -212,15 +227,14 @@ fn prompt_wait_requires_new_lifecycle_and_rejects_bad_targets() {
         "1",
     ]);
     assert_eq!(timed_out.status.code(), Some(2));
-    assert!(started.elapsed() < Duration::from_secs(3));
+    assert!(elapsed < Duration::from_secs(3));
 
     harness.start(
         "replacement",
         "printf '\\033]0;OpenCode\\007'; IFS= read -r ignored; printf '\\033]0;shell\\007'; sleep 4",
     );
     harness.wait_for_agent("OpenCode");
-    thread::sleep(Duration::from_millis(2100));
-    let replaced = harness.command([
+    let (replaced, _) = harness.prompt_when_guard_ready(&[
         "agent",
         "prompt",
         "OpenCode",
@@ -285,8 +299,7 @@ fn hook_backed_node_agent_needs_no_osc_title() {
         );
         harness.wait_for_agent("Pi");
     }
-    thread::sleep(Duration::from_millis(2100));
-    let output = harness.command([
+    let (output, _) = harness.prompt_when_guard_ready(&[
         "agent",
         "prompt",
         "Pi",

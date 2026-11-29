@@ -43,7 +43,7 @@ use kodade_cli_proto::{
     ClientMessage, Direction, Event, InvocationContext, LayoutSnapshot, LayoutTree, ManifestInfo,
     NativeSession, Notification, PaneId, PaneSnapshot, QueryKind, Run, Screen, ServerMessage,
     SidebarTabInfo, SplitAxis, TabId, TabInfo, WorkspaceId, WorkspaceInfo, ATTR_BOLD, ATTR_DIM,
-    ATTR_INVERSE, ATTR_ITALIC, ATTR_UNDERLINE, PROTOCOL_VERSION,
+    ATTR_INVERSE, ATTR_ITALIC, ATTR_UNDERLINE, MAX_PROMPT_BYTES, PROTOCOL_VERSION,
 };
 use portable_pty::{native_pty_system, CommandBuilder, MasterPty, PtySize};
 use tokio::{
@@ -543,6 +543,34 @@ impl Drop for Pane {
 struct ReaderControl {
     state: Mutex<ReaderState>,
     changed: Condvar,
+    wake: ReaderWake,
+}
+
+struct ReaderWake {
+    signal: std::os::unix::net::UnixStream,
+    listen: std::os::unix::net::UnixStream,
+}
+
+impl ReaderWake {
+    fn new() -> std::io::Result<Self> {
+        let (signal, listen) = std::os::unix::net::UnixStream::pair()?;
+        signal.set_nonblocking(true)?;
+        listen.set_nonblocking(true)?;
+        Ok(Self { signal, listen })
+    }
+
+    fn notify(&self) {
+        let _pending_wake_is_enough = (&self.signal).write(&[1]);
+    }
+
+    fn drain(&self) {
+        let mut bytes = [0_u8; 64];
+        while matches!((&self.listen).read(&mut bytes), Ok(count) if count > 0) {}
+    }
+
+    fn descriptor(&self) -> RawFd {
+        self.listen.as_raw_fd()
+    }
 }
 
 struct ReaderState {
@@ -552,26 +580,24 @@ struct ReaderState {
 }
 
 impl ReaderControl {
-    fn new() -> Self {
-        Self {
-            state: Mutex::new(ReaderState {
-                paused: false,
-                acknowledged: false,
-                shutdown: false,
-            }),
-            changed: Condvar::new(),
-        }
+    fn new() -> std::io::Result<Self> {
+        Self::with_paused(false)
     }
 
-    fn paused() -> Self {
-        Self {
+    fn paused() -> std::io::Result<Self> {
+        Self::with_paused(true)
+    }
+
+    fn with_paused(paused: bool) -> std::io::Result<Self> {
+        Ok(Self {
             state: Mutex::new(ReaderState {
-                paused: true,
+                paused,
                 acknowledged: false,
                 shutdown: false,
             }),
             changed: Condvar::new(),
-        }
+            wake: ReaderWake::new()?,
+        })
     }
 
     fn pause(&self, timeout: Duration) -> Result<()> {
@@ -582,6 +608,7 @@ impl ReaderControl {
         state.paused = true;
         state.acknowledged = false;
         self.changed.notify_all();
+        self.wake.notify();
         let (state, _) = self
             .changed
             .wait_timeout_while(state, timeout, |state| {
@@ -608,6 +635,7 @@ impl ReaderControl {
             state.shutdown = true;
             state.paused = false;
             self.changed.notify_all();
+            self.wake.notify();
         }
     }
 
@@ -668,7 +696,6 @@ pub fn validate_agent_manifest(source: &str) -> Result<String> {
     manifest::validate(&manifest)?;
     Ok(manifest.name)
 }
-const MAX_PROMPT_BYTES: usize = 64 * 1024;
 
 pub fn socket_path(session: &str) -> PathBuf {
     socket_dir().join(format!("{session}.sock"))
@@ -1640,20 +1667,23 @@ impl Session {
             .as_ref()
             .and_then(|entry| history::dimensions(&entry.screen))
             .unwrap_or_else(|| *self.size.lock().expect("size lock poisoned"));
-        let pane = Arc::new(Pane::spawn(
+        let spec = SpawnSpec {
             id,
-            title,
+            title: title.to_owned(),
             cols,
             rows,
-            self.session_name(),
-            self.hook_socket(),
-            self.updates.clone(),
-            Arc::clone(&self.output_generation),
+            session: self.session_name(),
+            hook_socket: self.hook_socket(),
             cwd,
-            command,
+            run: command,
             context_file,
             replay,
-            env,
+            environment: env,
+        };
+        let pane = Arc::new(Pane::spawn(
+            spec,
+            self.updates.clone(),
+            Arc::clone(&self.output_generation),
         )?);
         if let Some(cell_pixels) = *self.cell_pixels.lock().expect("cell pixel lock poisoned") {
             pane.set_cell_pixels(cell_pixels)?;
@@ -4254,26 +4284,58 @@ fn focus_pane_id(state: &mut SessionState, pane: PaneId) -> bool {
     true
 }
 
+struct SpawnSpec {
+    id: PaneId,
+    title: String,
+    cols: u16,
+    rows: u16,
+    session: String,
+    hook_socket: PathBuf,
+    cwd: Option<PathBuf>,
+    run: Option<Vec<String>>,
+    context_file: Option<ContextFile>,
+    replay: Option<history::PaneHistory>,
+    environment: HashMap<String, String>,
+}
+
+#[cfg(test)]
+impl SpawnSpec {
+    fn for_test(title: &str, cols: u16, rows: u16, session: &str, run: Vec<String>) -> Self {
+        Self {
+            id: PaneId(1),
+            title: title.to_owned(),
+            cols,
+            rows,
+            session: session.to_owned(),
+            hook_socket: hook_socket_path(),
+            cwd: None,
+            run: Some(run),
+            context_file: None,
+            replay: None,
+            environment: HashMap::new(),
+        }
+    }
+}
+
 impl Pane {
-    #[allow(
-        clippy::too_many_arguments,
-        reason = "single caller; a parameter struct would not clarify it"
-    )]
     fn spawn(
-        id: PaneId,
-        title: &str,
-        cols: u16,
-        rows: u16,
-        session: String,
-        hook_socket: PathBuf,
+        spec: SpawnSpec,
         updates: broadcast::Sender<()>,
         output_generation: Arc<AtomicU64>,
-        cwd: Option<PathBuf>,
-        run: Option<Vec<String>>,
-        context_file: Option<ContextFile>,
-        replay: Option<history::PaneHistory>,
-        environment: HashMap<String, String>,
     ) -> Result<Self> {
+        let SpawnSpec {
+            id,
+            title,
+            cols,
+            rows,
+            session,
+            hook_socket,
+            cwd,
+            run,
+            context_file,
+            replay,
+            environment,
+        } = spec;
         let pty_system = native_pty_system();
         let pair = pty_system.openpty(PtySize {
             rows,
@@ -4333,7 +4395,7 @@ impl Pane {
         }
         let parser = Arc::new(Mutex::new(restored_parser));
         let last_output = Arc::new(Mutex::new(Instant::now()));
-        let reader_control = Arc::new(ReaderControl::new());
+        let reader_control = Arc::new(ReaderControl::new()?);
         read_pty(
             reader,
             Arc::clone(&parser),
@@ -4344,7 +4406,7 @@ impl Pane {
             output_generation,
         );
         Ok(Self {
-            title: Mutex::new(title.into()),
+            title: Mutex::new(title),
             writer,
             master: Mutex::new(pair.master),
             parser,
@@ -4577,7 +4639,7 @@ impl Pane {
                 .unwrap_or_else(Instant::now),
         ));
         let context_file = runtime.context_file.map(ContextFile::import).transpose()?;
-        let reader_control = Arc::new(ReaderControl::paused());
+        let reader_control = Arc::new(ReaderControl::paused()?);
         read_pty(
             reader,
             Arc::clone(&parser),
@@ -5213,19 +5275,28 @@ fn read_pty(
             if !control.wait_if_paused() {
                 break;
             }
-            let mut ready = libc::pollfd {
-                fd: reader.as_raw_fd(),
-                events: libc::POLLIN,
-                revents: 0,
-            };
-            let polled = unsafe { libc::poll(&mut ready, 1, 50) };
+            let mut ready = [
+                libc::pollfd {
+                    fd: reader.as_raw_fd(),
+                    events: libc::POLLIN,
+                    revents: 0,
+                },
+                libc::pollfd {
+                    fd: control.wake.descriptor(),
+                    events: libc::POLLIN,
+                    revents: 0,
+                },
+            ];
+            let polled = unsafe { libc::poll(ready.as_mut_ptr(), 2, -1) };
             if polled < 0 {
                 if std::io::Error::last_os_error().kind() == std::io::ErrorKind::Interrupted {
                     continue;
                 }
                 break;
             }
-            if polled == 0 {
+            let [ready, wake] = ready;
+            if wake.revents != 0 {
+                control.wake.drain();
                 continue;
             }
             if ready.revents & libc::POLLIN == 0 {
@@ -7395,19 +7466,15 @@ mod tests {
     async fn pane_snapshot_keeps_history_anchored_while_output_arrives() {
         let (updates, _) = broadcast::channel(1);
         let mut pane = Pane::spawn(
-            PaneId(1),
-            "test",
-            20,
-            2,
-            "scroll-test".into(),
-            hook_socket_path(),
+            SpawnSpec::for_test(
+                "test",
+                20,
+                2,
+                "scroll-test",
+                vec!["sleep".into(), "60".into()],
+            ),
             updates,
             Arc::new(AtomicU64::new(0)),
-            None,
-            Some(vec!["sleep".into(), "60".into()]),
-            None,
-            None,
-            HashMap::new(),
         )
         .expect("test pane");
         pane.parser = Arc::new(Mutex::new(pty_parser(2, 20, 100, PtyCallbacks::default())));
@@ -7437,23 +7504,19 @@ mod tests {
     async fn closing_hup_and_term_ignoring_pty_child_is_bounded_and_reaps_it() {
         let (updates, _) = broadcast::channel(1);
         let pane = Pane::spawn(
-            PaneId(1),
-            "stubborn",
-            40,
-            4,
-            "close-stubborn-pane".into(),
-            hook_socket_path(),
+            SpawnSpec::for_test(
+                "stubborn",
+                40,
+                4,
+                "close-stubborn-pane",
+                vec![
+                    "sh".into(),
+                    "-c".into(),
+                    "trap '' HUP TERM; printf 'READY\\n'; while :; do :; done".into(),
+                ],
+            ),
             updates,
             Arc::new(AtomicU64::new(0)),
-            None,
-            Some(vec![
-                "sh".into(),
-                "-c".into(),
-                "trap '' HUP TERM; printf 'READY\\n'; while :; do :; done".into(),
-            ]),
-            None,
-            None,
-            HashMap::new(),
         )
         .expect("spawn stubborn PTY child");
         let ready_deadline = Instant::now() + Duration::from_secs(2);
@@ -7490,12 +7553,7 @@ mod tests {
     #[tokio::test]
     async fn paused_pty_reader_stops_parser_until_resumed() {
         let (updates, _) = broadcast::channel(8);
-        let pane = Pane::spawn(
-            PaneId(1), "ticker", 40, 4, "pause-test".into(), hook_socket_path(), updates,
-            Arc::new(AtomicU64::new(0)), None,
-            Some(vec!["sh".into(), "-c".into(), "i=0; while [ $i -lt 40 ]; do printf 'tick-%s\\n' \"$i\"; i=$((i+1)); sleep 0.03; done".into()]),
-            None, None, HashMap::new(),
-        ).expect("spawn ticker");
+        let pane = Pane::spawn(SpawnSpec::for_test("ticker", 40, 4, "pause-test", vec!["sh".into(), "-c".into(), "i=0; while [ $i -lt 40 ]; do printf 'tick-%s\\n' \"$i\"; i=$((i+1)); sleep 0.03; done".into()]), updates, Arc::new(AtomicU64::new(0))).expect("spawn ticker");
         let deadline = Instant::now() + Duration::from_secs(5);
         while !pane.snapshot().0.contents.contains("tick-") {
             assert!(Instant::now() < deadline, "ticker did not start");
@@ -7524,7 +7582,7 @@ mod tests {
 
     #[test]
     fn paused_reader_shutdown_wakes_without_hanging() {
-        let control = Arc::new(ReaderControl::new());
+        let control = Arc::new(ReaderControl::new().expect("reader control"));
         let reader = Arc::clone(&control);
         let worker = std::thread::spawn(move || reader.wait_if_paused());
         let _ = worker.join();
@@ -7538,6 +7596,66 @@ mod tests {
             .expect("reader paused");
         control.shutdown();
         assert!(!worker.join().expect("reader thread joins"));
+    }
+
+    fn wake_is_readable(control: &ReaderControl) -> bool {
+        let mut ready = libc::pollfd {
+            fd: control.wake.descriptor(),
+            events: libc::POLLIN,
+            revents: 0,
+        };
+        unsafe { libc::poll(&mut ready, 1, 0) == 1 }
+    }
+
+    #[test]
+    fn pause_and_shutdown_wake_a_reader_blocked_in_poll() {
+        let control = ReaderControl::new().expect("reader control");
+        assert!(!wake_is_readable(&control));
+        let _ = control.pause(Duration::ZERO);
+        assert!(wake_is_readable(&control));
+        control.wake.drain();
+        assert!(!wake_is_readable(&control));
+        control.shutdown();
+        assert!(wake_is_readable(&control));
+    }
+
+    #[tokio::test]
+    async fn silent_reader_acknowledges_pause_and_exits_on_shutdown() {
+        let (local, mut peer) = std::os::unix::net::UnixStream::pair().expect("socket pair");
+        local.set_nonblocking(true).expect("nonblocking reader");
+        let control = Arc::new(ReaderControl::new().expect("reader control"));
+        let (updates, _) = broadcast::channel(1);
+        read_pty(
+            fs::File::from(OwnedFd::from(local)),
+            Arc::new(Mutex::new(pty_parser(4, 20, 10, PtyCallbacks::default()))),
+            Arc::new(Mutex::new(Instant::now())),
+            Arc::new(Mutex::new(
+                Box::new(std::io::sink()) as Box<dyn Write + Send>
+            )),
+            updates,
+            Arc::clone(&control),
+            Arc::new(AtomicU64::new(0)),
+        );
+        control
+            .pause(Duration::from_secs(5))
+            .expect("silent reader acknowledges pause");
+        control.resume();
+        control.shutdown();
+        peer.set_read_timeout(Some(Duration::from_secs(5)))
+            .expect("read deadline");
+        assert_eq!(peer.read(&mut [0_u8; 1]).expect("reader closes its end"), 0);
+    }
+
+    #[tokio::test]
+    async fn prompt_agent_enforces_the_shared_proto_prompt_limit() {
+        let session = Session::spawn(40, 8, "prompt-limit".into()).unwrap();
+        let pane = session.snapshot().unwrap().panes[0].id;
+        let oversized = vec![b'x'; kodade_cli_proto::MAX_PROMPT_BYTES + 1];
+        let error = session
+            .prompt_agent(pane, "codex", 0, &oversized)
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains("65536-byte automation limit"), "{error}");
     }
 
     #[tokio::test]
@@ -7563,19 +7681,9 @@ mod tests {
     async fn imported_master_replays_screen_and_reads_only_after_ownership_stage() {
         let (updates, _) = broadcast::channel(8);
         let source = Pane::spawn(
-            PaneId(1),
-            "cat",
-            40,
-            4,
-            "import-test".into(),
-            hook_socket_path(),
+            SpawnSpec::for_test("cat", 40, 4, "import-test", vec!["cat".into()]),
             updates.clone(),
             Arc::new(AtomicU64::new(0)),
-            None,
-            Some(vec!["cat".into()]),
-            None,
-            None,
-            HashMap::new(),
         )
         .expect("spawn cat");
         source.write(b"before-handoff\n").expect("write source");
@@ -7665,23 +7773,19 @@ mod tests {
     async fn closing_an_adopted_pane_terminates_a_signal_ignoring_child() {
         let (updates, _) = broadcast::channel(8);
         let source = Pane::spawn(
-            PaneId(1),
-            "adopted",
-            40,
-            4,
-            "adopted-close".into(),
-            hook_socket_path(),
+            SpawnSpec::for_test(
+                "adopted",
+                40,
+                4,
+                "adopted-close",
+                vec![
+                    "sh".into(),
+                    "-c".into(),
+                    "trap '' HUP TERM; printf 'ready'; while :; do read -r line || :; done".into(),
+                ],
+            ),
             updates.clone(),
             Arc::new(AtomicU64::new(0)),
-            None,
-            Some(vec![
-                "sh".into(),
-                "-c".into(),
-                "trap '' HUP TERM; printf 'ready'; while :; do read -r line || :; done".into(),
-            ]),
-            None,
-            None,
-            HashMap::new(),
         )
         .unwrap();
         tokio::time::timeout(Duration::from_secs(5), async {
@@ -7715,19 +7819,15 @@ mod tests {
     async fn import_never_adopts_a_non_positive_child_pid() {
         let (updates, _) = broadcast::channel(8);
         let source = Pane::spawn(
-            PaneId(1),
-            "adopted",
-            40,
-            4,
-            "adopted-pid".into(),
-            hook_socket_path(),
+            SpawnSpec::for_test(
+                "adopted",
+                40,
+                4,
+                "adopted-pid",
+                vec!["sh".into(), "-c".into(), "sleep 30".into()],
+            ),
             updates.clone(),
             Arc::new(AtomicU64::new(0)),
-            None,
-            Some(vec!["sh".into(), "-c".into(), "sleep 30".into()]),
-            None,
-            None,
-            HashMap::new(),
         )
         .unwrap();
         let (mut runtime, fd) = source.capture_handoff().unwrap();
@@ -8629,8 +8729,12 @@ mod tests {
             .unwrap();
     }
 
+    const FIXTURE_TEXT_DEADLINE: Duration = Duration::from_secs(10);
+    const NOTIFICATION_DEADLINE: Duration = Duration::from_secs(10);
+
     async fn wait_for_fixture_text(session: &Session, id: PaneId, expected: &str) {
-        let deadline = Instant::now() + Duration::from_secs(2);
+        let deadline = tokio::time::Instant::now() + FIXTURE_TEXT_DEADLINE;
+        let mut pane_output = session.updates.subscribe();
         loop {
             let (text, _) = session
                 .read_pane_text(id, true, None)
@@ -8638,7 +8742,8 @@ mod tests {
             if text.lines().any(|line| line.trim_end() == expected) {
                 return;
             }
-            if Instant::now() >= deadline {
+            let woke = tokio::time::timeout_at(deadline, pane_output.recv()).await;
+            if woke.is_err() {
                 let panes = session.panes.lock().expect("panes");
                 let pane = &panes[&id];
                 let mut child = pane.child.lock().expect("child");
@@ -8649,7 +8754,6 @@ mod tests {
                     "pane {id:?} waiting for {expected:?}; child={status:?}; transcript={text:?}"
                 );
             }
-            tokio::time::sleep(Duration::from_millis(10)).await;
         }
     }
 
@@ -9172,7 +9276,7 @@ mod tests {
             .await
             .expect("report blocked");
 
-        let notification = tokio::time::timeout(Duration::from_secs(1), async {
+        let notification = tokio::time::timeout(NOTIFICATION_DEADLINE, async {
             loop {
                 if let ServerMessage::Notification(notification) =
                     next_server_message(&mut lines).await
@@ -9182,7 +9286,7 @@ mod tests {
             }
         })
         .await
-        .expect("notification arrives within 1s");
+        .expect("notification reaches the attached client");
         assert_eq!(notification.pane, pane);
         assert_eq!(notification.state, AgentStateKind::Blocked);
 

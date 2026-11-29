@@ -18,7 +18,8 @@ with tempfile.TemporaryDirectory(prefix="kh-", dir="/tmp") as directory:
     root = Path(directory)
     env = {k: v for k, v in os.environ.items() if not k.startswith("KODADE_")}
     env.update(HOME=directory, XDG_RUNTIME_DIR=str(root / "run"),
-               XDG_STATE_HOME=str(root / "state"), SHELL="/bin/sh", TERM="xterm-256color")
+               XDG_STATE_HOME=str(root / "state"), SHELL="/bin/sh", TERM="xterm-256color",
+               HISTFILE="/dev/null")
     config = root / ".config/kodade-cli/config.toml"
     config.parent.mkdir(parents=True)
     config.write_text('theme = "kodade-dark"\n')

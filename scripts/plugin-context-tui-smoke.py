@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-import fcntl, json, os, pty, signal, struct, subprocess, sys, tempfile, termios, threading, time
+import fcntl, json, os, pty, re, signal, struct, subprocess, sys, tempfile, termios, threading, time
 from pathlib import Path
 
 BINARY = Path(sys.argv[1] if len(sys.argv) > 1 else "target/debug/kodade-cli").resolve()
@@ -14,15 +14,14 @@ def wait(label, predicate):
 def controlling_terminal():
     os.setsid(); fcntl.ioctl(0, termios.TIOCSCTTY, 0)
 
-def fixture_cell(cli, pane, marker):
-    layout = json.loads(cli("ls", "--json"))
-    screen = next(item["screen"] for item in layout["panes"] if item["id"] == pane)
-    for row, runs in enumerate(screen["rows"]):
-        text = "".join(run["text"] for run in runs)
-        column = text.find(marker)
-        if column >= 0:
-            return 26 + column, 3 + row
-    raise RuntimeError(f"{marker!r} was absent from the live pane screen")
+def drawn_cell(transcript, marker):
+    skipped_cells = rb"(?:\x1b\[[0-9;:]*[Hm]| )*"
+    words = skipped_cells.join(re.escape(word) for word in marker.split())
+    pattern = re.compile(rb"\x1b\[(\d+);(\d+)H(?:\x1b\[[0-9;:]*m)*" + words)
+    found = pattern.findall(bytes(transcript))
+    if not found: return None
+    row, column = found[-1]
+    return int(column), int(row)
 
 with tempfile.TemporaryDirectory(prefix="kc-plugin-context-") as tmp:
     root = Path(tmp); fixture = root / "fixture"; fixture.mkdir()
@@ -64,22 +63,26 @@ contexts = ["selection"]
             except OSError: pass
         threading.Thread(target=drain, daemon=True).start()
         wait("attach", lambda: b"?2004h" in transcript)
-        time.sleep(.3)
         os.write(master, b"stty -echo; printf '\\033[2J\\033[5;10H\\123\\105\\114\\105\\103\\124\\040\\115\\105'; stty echo\r")
         panes = json.loads(cli("pane", "ls", "--json"))
         focused = next(p["id"] for p in panes if p["focused"])
         wait("pane text", lambda: "SELECT ME" in cli("pane", "read", str(focused)))
-        time.sleep(.3)
-        start_x, start_y = fixture_cell(cli, focused, "SELECT ME")
+        wait("marker drawn by the client", lambda: drawn_cell(transcript, b"SELECT ME"))
+        start_x, start_y = drawn_cell(transcript, b"SELECT ME")
         end_x = start_x + len("SELECT ME") - 1
         os.write(master, f"\x1b[<0;{start_x};{start_y}M\x1b[<32;{end_x};{start_y}M\x1b[<0;{end_x};{start_y}m".encode())
+        shown = len(transcript)
         os.write(master, b"\x02 ")
-        time.sleep(.3); os.write(master, b"zzbackground\r")
+        wait("palette lists the background action", lambda: b"Zzbackground" in transcript[shown:])
+        os.write(master, b"zzbackground\r")
         wait("background context", out.exists)
         context = json.loads(out.read_text())
         assert context["selected_text"] == "SELECT ME", context
         assert context["endpoint"] == "local" and context["pane"] and context["cwd"], context
-        os.write(master, b"\x02 "); time.sleep(.3); os.write(master, b"zzpane\r")
+        shown = len(transcript)
+        os.write(master, b"\x02 ")
+        wait("palette lists the pane action", lambda: b"Zzpane" in transcript[shown:])
+        os.write(master, b"zzpane\r")
         wait("pane context", pane_path.exists)
         wait("pane id", pane_id.exists)
         private = Path(pane_path.read_text())

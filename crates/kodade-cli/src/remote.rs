@@ -20,13 +20,12 @@ const REMOTE_INSTALL: &str = "\"$HOME/.local/bin/kodade-cli\"";
 
 pub struct Tunnel {
     child: tokio::process::Child,
-    endpoint: ForwardPath,
+    _endpoint: ForwardPath,
 }
 
 impl Drop for Tunnel {
     fn drop(&mut self) {
         let _ = self.child.start_kill();
-        let _ = &self.endpoint;
     }
 }
 
@@ -45,13 +44,23 @@ pub async fn resolve_socket(cli: &cli::Cli) -> Result<(PathBuf, Option<Tunnel>)>
     }
 }
 
+const SUN_PATH_MIN_BYTES: usize = 104;
+const SSH_CONTROL_HASH_BYTES: usize = 40;
+const SSH_CONTROL_NAME_AND_TEMP_SUFFIX_BYTES: usize = 29;
+const MAX_RUNTIME_DIR_BYTES: usize =
+    SUN_PATH_MIN_BYTES - SSH_CONTROL_HASH_BYTES - SSH_CONTROL_NAME_AND_TEMP_SUFFIX_BYTES;
+
 fn runtime_dir() -> PathBuf {
     let normal = kodade_cli_daemon::socket_path("default")
         .parent()
         .map(Path::to_path_buf)
         .unwrap_or_else(|| PathBuf::from("/tmp"))
         .join("ssh");
-    if normal.as_os_str().len() <= 35 {
+    runtime_dir_for(normal)
+}
+
+fn runtime_dir_for(normal: PathBuf) -> PathBuf {
+    if normal.as_os_str().len() <= MAX_RUNTIME_DIR_BYTES {
         normal
     } else {
         let uid = unsafe { libc::geteuid() };
@@ -394,9 +403,16 @@ fn os_to_target(value: &str) -> Result<&'static str> {
     match value {
         "Linux" => Ok("linux"),
         "Darwin" => Ok("macos"),
+        windows if is_windows_uname(windows) => bail!(update::WINDOWS_UNSUPPORTED),
         _ => bail!("remote OS {value:?} has no standalone preparation artifact"),
     }
 }
+fn is_windows_uname(value: &str) -> bool {
+    ["Windows", "MINGW", "MSYS", "CYGWIN"]
+        .iter()
+        .any(|prefix| value.starts_with(prefix))
+}
+
 fn arch_to_target(value: &str) -> Result<&'static str> {
     match value {
         "x86_64" | "amd64" => Ok("x86_64"),
@@ -419,6 +435,17 @@ async fn ssh_output(args: &[String]) -> Result<std::process::Output> {
     .context("run ssh")
 }
 
+fn check_daemon_start(host: &str, start: &std::process::Output) -> Result<()> {
+    if start.status.success() {
+        return Ok(());
+    }
+    bail!(
+        "could not start the kodade-cli daemon on {host} ({}): {}",
+        start.status,
+        String::from_utf8_lossy(&start.stderr).trim()
+    )
+}
+
 pub async fn connect_endpoint(host: &str, session: &str) -> Result<(PathBuf, Tunnel)> {
     validate_host(host)?;
     crate::cli::session_name(session).map_err(anyhow::Error::msg)?;
@@ -434,7 +461,8 @@ pub async fn connect_endpoint(host: &str, session: &str) -> Result<(PathBuf, Tun
         );
     }
 
-    let _ = ssh_output(&start_daemon_args(&control, host, session)).await;
+    let start = ssh_output(&start_daemon_args(&control, host, session)).await?;
+    check_daemon_start(host, &start)?;
 
     let path_out = ssh_output(&socket_path_args(&control, host, session)).await?;
     if !path_out.status.success() {
@@ -457,7 +485,10 @@ pub async fn connect_endpoint(host: &str, session: &str) -> Result<(PathBuf, Tun
         .stdin(Stdio::null())
         .spawn()
         .context("start ssh tunnel")?;
-    let mut tunnel = Tunnel { child, endpoint };
+    let mut tunnel = Tunnel {
+        child,
+        _endpoint: endpoint,
+    };
 
     let deadline = Instant::now() + TUNNEL_TIMEOUT;
     loop {
@@ -595,6 +626,36 @@ mod tests {
     }
 
     #[test]
+    fn runtime_dir_limit_leaves_room_for_the_ssh_control_path() {
+        let at_limit = PathBuf::from("a".repeat(MAX_RUNTIME_DIR_BYTES));
+        assert_eq!(runtime_dir_for(at_limit.clone()), at_limit);
+        let over_limit = PathBuf::from("a".repeat(MAX_RUNTIME_DIR_BYTES + 1));
+        assert!(runtime_dir_for(over_limit)
+            .to_string_lossy()
+            .starts_with("/tmp/kodade-ssh-"));
+    }
+
+    #[cfg(unix)]
+    fn finished(code: i32, stderr: &str) -> std::process::Output {
+        use std::os::unix::process::ExitStatusExt;
+        std::process::Output {
+            status: std::process::ExitStatus::from_raw(code << 8),
+            stdout: Vec::new(),
+            stderr: stderr.as_bytes().to_vec(),
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn daemon_start_failure_surfaces_but_a_running_session_succeeds() {
+        assert!(check_daemon_start("host", &finished(0, "")).is_ok());
+        let error = check_daemon_start("host", &finished(255, "permission denied")).unwrap_err();
+        let text = error.to_string();
+        assert!(text.contains("host"), "{text}");
+        assert!(text.contains("permission denied"), "{text}");
+    }
+
+    #[test]
     fn concurrent_tunnels_never_share_a_local_socket() {
         assert_ne!(
             local_socket_path("user@host", "work"),
@@ -681,6 +742,15 @@ mod tests {
         assert_eq!(os_to_target("Linux").unwrap(), "linux");
         assert_eq!(arch_to_target("arm64").unwrap(), "aarch64");
         assert!(os_to_target("FreeBSD").is_err());
+        for windows in [
+            "Windows_NT",
+            "MINGW64_NT-10.0",
+            "MSYS_NT-10.0",
+            "CYGWIN_NT-10.0",
+        ] {
+            let error = os_to_target(windows).unwrap_err();
+            assert_eq!(error.to_string(), update::WINDOWS_UNSUPPORTED);
+        }
         assert!(arch_to_target("riscv64").is_err());
     }
 

@@ -89,13 +89,21 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ github.ref_name }}
+          CHECKSUM_ASSET: SHA256SUMS
+          ASSET_LISTING_DEADLINE_SECONDS: "120"
+          ASSET_LISTING_POLL_SECONDS: "5"
         run: |
           set -euo pipefail
-          for attempt in 1 2 3 4 5 6; do
-            gh release download "$TAG" --repo "$GITHUB_REPOSITORY" -p SHA256SUMS --clobber && break
-            sleep 10
+          deadline=$((SECONDS + ASSET_LISTING_DEADLINE_SECONDS))
+          until gh release view "$TAG" --repo "$GITHUB_REPOSITORY" --json assets --jq '.assets[].name' | grep -qx "$CHECKSUM_ASSET"; do
+            if [ "$SECONDS" -ge "$deadline" ]; then
+              echo "::error::$CHECKSUM_ASSET was not listed on $TAG within ${ASSET_LISTING_DEADLINE_SECONDS}s"
+              exit 1
+            fi
+            sleep "$ASSET_LISTING_POLL_SECONDS"
           done
-          test -s SHA256SUMS
+          gh release download "$TAG" --repo "$GITHUB_REPOSITORY" -p "$CHECKSUM_ASSET" --clobber
+          test -s "$CHECKSUM_ASSET"
       - name: Render formula
         env:
           TAG: ${{ github.ref_name }}

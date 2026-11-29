@@ -490,18 +490,17 @@ Built-in names resolve before the user themes directory.
 
 ### Theme file schema
 
-Colors are six-digit `#RRGGBB`. The **ten required fields** are `name`,
+Colors are six-digit `#RRGGBB`. The **nine required fields** are
 `accent`, `border`, `text`, `dim`, `blocked`, `working`, `done`, `idle`,
 `tabbar_bg`, `status_bg`. State colors: `blocked` = coral red, `working` =
 sage green, `done` = amber, `idle` = dim.
 
 Every other field is **optional** and falls back to an existing field, so a
-theme with only the ten fields still loads:
+theme with only the nine fields still loads (an old `name` or `surface` key is ignored):
 
 | Optional field | Fallback |
 |---|---|
 | `bg` | `tabbar_bg` |
-| `surface` | `status_bg` |
 | `selection` | `border` |
 | `cursor` | `accent` |
 | `menu_bg` | `status_bg` |
