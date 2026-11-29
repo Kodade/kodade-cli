@@ -1,15 +1,10 @@
-//! Read-only OSC terminal color queries backed by the active rendering client.
-
 use std::io;
 
 use kodade_cli_proto::{standard_xterm_rgb, TerminalColors};
 use serde::{Deserialize, Serialize};
 
-/// Enough for one complete 256-slot OSC 4 palette scan, while still bounding
-/// state transferred during a live handoff.
 const MAX_QUEUED_REPLY_BYTES: usize = 64 * 1024;
 
-/// State that must follow a pane during a live daemon handoff.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub(crate) struct Snapshot {
     colors: Option<TerminalColors>,
@@ -47,8 +42,6 @@ impl Tracker {
         Self { snapshot }
     }
 
-    /// The VT parser owns OSC framing, including split sequences. This only
-    /// interprets complete, otherwise-unhandled color queries.
     pub(crate) fn osc(&mut self, parts: &[&[u8]]) {
         let Some(colors) = self.snapshot.colors.clone() else {
             return;

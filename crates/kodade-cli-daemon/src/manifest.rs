@@ -1,5 +1,3 @@
-//! Agent detection manifest parsing and conservative screen matching.
-
 use std::{
     collections::{HashMap, HashSet},
     fs,
@@ -10,8 +8,6 @@ use anyhow::{bail, Context, Result};
 use kodade_cli_proto::AgentStateKind;
 use serde::Deserialize;
 
-/// Where a loaded manifest came from. User overrides replace a bundled manifest
-/// with the same name, but never mutate the copy compiled into the binary.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum ManifestSource {
     #[default]
@@ -36,7 +32,6 @@ pub struct Manifest {
     pub process: Vec<String>,
     #[serde(default)]
     pub title: Vec<String>,
-    /// Metadata command that opens an agent's resume surface, e.g. `codex resume`.
     #[serde(default)]
     pub resume: Option<String>,
     #[serde(default, rename = "rule")]
@@ -76,8 +71,6 @@ impl Manifest {
     }
 }
 
-/// Reject rules which parse as TOML but can never safely identify an agent.
-/// This is shared by startup, reload, and downloaded-manifest validation.
 pub fn validate(manifest: &Manifest) -> Result<()> {
     if manifest.name.trim().is_empty() || manifest.display.trim().is_empty() {
         bail!("agent manifest needs a name and display label");
@@ -113,9 +106,6 @@ pub fn load() -> Result<Vec<Manifest>> {
     load_from(directory.as_deref())
 }
 
-/// Load bundled manifests plus an optional directory of user overrides. This
-/// seam makes reload all-or-nothing and lets tests prove overrides without
-/// changing the process home directory.
 pub fn load_from(directory: Option<&Path>) -> Result<Vec<Manifest>> {
     let mut manifests = builtin()?;
     if let Some(directory) = directory {

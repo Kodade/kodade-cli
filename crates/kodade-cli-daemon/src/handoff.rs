@@ -1,8 +1,3 @@
-//! Unix transport for a live daemon handoff.
-//!
-//! The source retains each PTY master until a later commit handshake. SCM_RIGHTS
-//! duplicates descriptors, so a rejected import leaves running panes untouched.
-
 use std::{
     fs,
     io::{self, Read, Write},
@@ -18,18 +13,14 @@ use kodade_cli_proto::{SessionFile, PROTOCOL_VERSION};
 use portable_pty::{MasterPty, PtySize};
 use serde::{Deserialize, Serialize};
 
-/// Master adapter for a descriptor received over SCM_RIGHTS.
 pub(crate) struct ImportedMaster {
     file: fs::File,
     writer_taken: std::sync::atomic::AtomicBool,
 }
 
 impl ImportedMaster {
-    /// # Safety
-    /// `fd` must be an open descriptor that the caller no longer owns or uses.
     pub(crate) unsafe fn from_raw_fd(fd: RawFd) -> Self {
         Self {
-            // SAFETY: the caller transfers sole ownership of fd.
             file: fs::File::from(unsafe { OwnedFd::from_raw_fd(fd) }),
             writer_taken: std::sync::atomic::AtomicBool::new(false),
         }
@@ -44,8 +35,6 @@ impl MasterPty for ImportedMaster {
             ws_xpixel: size.pixel_width,
             ws_ypixel: size.pixel_height,
         };
-        // SAFETY: the descriptor is owned by self.file; size is an initialized winsize
-        // that outlives the call.
         if unsafe { libc::ioctl(self.file.as_raw_fd(), libc::TIOCSWINSZ, &size) } != 0 {
             anyhow::bail!(io::Error::last_os_error());
         }
@@ -58,8 +47,6 @@ impl MasterPty for ImportedMaster {
             ws_xpixel: 0,
             ws_ypixel: 0,
         };
-        // SAFETY: the descriptor is owned by self.file; size is a writable winsize that
-        // outlives the call.
         if unsafe { libc::ioctl(self.file.as_raw_fd(), libc::TIOCGWINSZ, &mut size) } != 0 {
             anyhow::bail!(io::Error::last_os_error());
         }
@@ -83,7 +70,6 @@ impl MasterPty for ImportedMaster {
         Ok(Box::new(self.file.try_clone()?))
     }
     fn process_group_leader(&self) -> Option<libc::pid_t> {
-        // SAFETY: tcgetpgrp takes the descriptor by value and reports non-TTY fds.
         let pid = unsafe { libc::tcgetpgrp(self.file.as_raw_fd()) };
         (pid > 0).then_some(pid)
     }
@@ -95,16 +81,12 @@ impl MasterPty for ImportedMaster {
     }
 }
 
-// Version 2 adds parser-owned keyboard/capability state. Older importers must
-// reject this handoff rather than silently dropping a pane's negotiated input.
 pub(crate) const HANDOFF_VERSION: u32 = 2;
 pub(crate) const MAX_HANDOFF_FDS: usize = 64;
 const MAX_TOKEN_BYTES: usize = 256;
 pub(crate) const MAX_MANIFEST_BYTES: usize = 128 * 1024 * 1024;
 const DEFAULT_TIMEOUT: Duration = Duration::from_secs(30);
 
-/// Runtime data reconstructed beside a transferred PTY. `history_ansi` is
-/// bounded by the exporter: vt100's private state is never serialized.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub(crate) struct PaneRuntime {
     pub(crate) pane_id: u64,
@@ -139,7 +121,6 @@ pub(crate) struct PaneRuntime {
     pub(crate) hook_process_name: Option<String>,
     #[serde(default)]
     pub(crate) state: Option<kodade_cli_proto::AgentStateKind>,
-    /// Bounded formatted active screen; this is replayed into a fresh parser.
     #[serde(default)]
     pub(crate) screen_ansi: Vec<u8>,
     #[serde(default)]
@@ -176,7 +157,6 @@ pub(crate) struct PaneRuntime {
     pub(crate) state_age_ms: u64,
 }
 
-/// Independently versioned handoff manifest.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub(crate) struct HandoffManifest {
     pub(crate) version: u32,
@@ -243,24 +223,17 @@ impl HandoffManifest {
                 .map_err(|error| data(&error.to_string()))?;
             pane.terminal_modes.validate().map_err(data)?;
         }
-        // Layout validation belongs to the importer, after it has accepted the
-        // transport. Keeping it out of this boundary lets a new daemon report
-        // a precise import error while the source still owns every PTY.
         Ok(())
     }
 }
 
-/// Descriptors received by the importer. It must import or close every fd.
 pub(crate) struct ReceivedHandoff {
     pub(crate) manifest: HandoffManifest,
     pub(crate) fds: Vec<RawFd>,
     pub(crate) stream: UnixStream,
 }
 
-/// Bind a temporary private endpoint. This must never be the public or hook
-/// socket alias; callers keep those paths until their final commit.
 pub(crate) fn bind_listener(path: &Path) -> io::Result<UnixListener> {
-    // Resolve the source-created short staging alias, then validate its target.
     let parent = fs::canonicalize(
         path.parent()
             .ok_or_else(|| io::Error::other("socket has no parent"))?,
@@ -280,7 +253,6 @@ pub(crate) fn accept_and_validate(
     accept_and_validate_with_timeout(listener, token, manifest, DEFAULT_TIMEOUT)
 }
 
-/// Authenticate and send the bounded JSON manifest before transferring any fd.
 fn accept_and_validate_with_timeout(
     listener: &UnixListener,
     token: &str,
@@ -309,13 +281,11 @@ pub(crate) fn receive(path: &Path, token: &str) -> io::Result<ReceivedHandoff> {
     receive_with_timeout(path, token, DEFAULT_TIMEOUT)
 }
 
-/// The importer has built its paused runtime and bound its private listener.
 pub(crate) fn ready(stream: &mut UnixStream) -> io::Result<()> {
     stream.write_all(b"ready\n")?;
     stream.flush()
 }
 
-/// The source only switches public aliases after this acknowledgement.
 pub(crate) fn wait_ready(stream: &mut UnixStream) -> io::Result<()> {
     if line(stream, 32)? == "ready" {
         Ok(())
@@ -324,7 +294,6 @@ pub(crate) fn wait_ready(stream: &mut UnixStream) -> io::Result<()> {
     }
 }
 
-/// Tell the target that the public aliases now address its staged listener.
 pub(crate) fn commit(stream: &mut UnixStream) -> io::Result<()> {
     stream.write_all(b"commit\n")?;
     stream.flush()
@@ -351,8 +320,6 @@ pub(crate) fn wait_committed(stream: &mut UnixStream) -> io::Result<()> {
     }
 }
 
-/// Final transfer of read and cleanup ownership. Until this succeeds, a
-/// prepared target remains paused and the source may roll the transaction back.
 pub(crate) fn release(stream: &mut UnixStream) -> io::Result<()> {
     stream.write_all(b"released\n")?;
     stream.flush()
@@ -402,7 +369,6 @@ fn receive_with_timeout(
     })
 }
 
-/// Send descriptor duplicates only after the importer has accepted the manifest.
 pub(crate) fn send_fds(stream: &UnixStream, fds: &[RawFd]) -> io::Result<()> {
     if fds.len() > MAX_HANDOFF_FDS {
         return Err(input("handoff supports at most 64 PTYs"));
@@ -416,16 +382,12 @@ pub(crate) fn send_fds(stream: &UnixStream, fds: &[RawFd]) -> io::Result<()> {
         iov_len: 1,
     }];
     let bytes = std::mem::size_of_val(fds);
-    // SAFETY: CMSG_SPACE is pure arithmetic; bytes is at most 64 descriptors.
     let mut control = vec![0; unsafe { libc::CMSG_SPACE(bytes as u32) as usize }];
-    // SAFETY: msghdr is plain C data for which all-zero is a valid empty message.
     let mut message: libc::msghdr = unsafe { std::mem::zeroed() };
     message.msg_iov = iov.as_ptr() as *mut _;
     message.msg_iovlen = 1;
     message.msg_control = control.as_mut_ptr() as *mut _;
     message.msg_controllen = control.len() as _;
-    // SAFETY: control was sized with CMSG_SPACE for `bytes` of payload, so the first header and
-    // `bytes` of data fit inside it; iov and control outlive sendmsg, which only reads them.
     unsafe {
         let cmsg = libc::CMSG_FIRSTHDR(&message);
         if cmsg.is_null() {
@@ -446,7 +408,6 @@ pub(crate) fn send_fds(stream: &UnixStream, fds: &[RawFd]) -> io::Result<()> {
 
 pub(crate) fn close_fds(fds: impl IntoIterator<Item = RawFd>) {
     for fd in fds {
-        // SAFETY: the caller hands over descriptors it owns; close only takes the integer.
         let _ = unsafe { libc::close(fd) };
     }
 }
@@ -460,14 +421,12 @@ pub(crate) fn recv_fds(stream: &UnixStream, expected: usize) -> io::Result<Vec<R
         iov_base: marker.as_mut_ptr() as *mut _,
         iov_len: 1,
     }];
-    // SAFETY: CMSG_SPACE is pure arithmetic.
     let mut control = vec![
         0;
         unsafe {
             libc::CMSG_SPACE((MAX_HANDOFF_FDS * std::mem::size_of::<RawFd>()) as u32) as usize
         }
     ];
-    // SAFETY: msghdr is plain C data for which all-zero is a valid empty message.
     let mut message: libc::msghdr = unsafe { std::mem::zeroed() };
     message.msg_iov = iov.as_mut_ptr();
     message.msg_iovlen = 1;
@@ -477,8 +436,6 @@ pub(crate) fn recv_fds(stream: &UnixStream, expected: usize) -> io::Result<Vec<R
     let flags = libc::MSG_CMSG_CLOEXEC;
     #[cfg(not(target_os = "linux"))]
     let flags = 0;
-    // SAFETY: message points at iov and control, both writable and alive through the call;
-    // control is sized for the most descriptors accepted.
     let read = unsafe { libc::recvmsg(stream.as_raw_fd(), &mut message, flags) };
     if read < 0 {
         return Err(io::Error::last_os_error());
@@ -493,7 +450,6 @@ pub(crate) fn recv_fds(stream: &UnixStream, expected: usize) -> io::Result<Vec<R
         return Err(data("handoff PTY descriptor transfer is invalid"));
     }
     for &fd in &fds {
-        // SAFETY: fcntl takes scalar arguments; fd was just received and is still open.
         if unsafe { libc::fcntl(fd, libc::F_SETFD, libc::FD_CLOEXEC) } < 0 {
             close_fds(fds);
             return Err(io::Error::last_os_error());
@@ -504,9 +460,6 @@ pub(crate) fn recv_fds(stream: &UnixStream, expected: usize) -> io::Result<Vec<R
 
 fn ancillary_fds(message: &libc::msghdr) -> Vec<RawFd> {
     let mut result = Vec::new();
-    // SAFETY: message came from a successful recvmsg, so its control buffer is initialized up to
-    // msg_controllen; the CMSG_* walk stays inside it and each SCM_RIGHTS payload is read as
-    // whole c_ints within the header's declared length.
     unsafe {
         let mut current = libc::CMSG_FIRSTHDR(message);
         while !current.is_null() {
@@ -589,8 +542,6 @@ fn accept_with_timeout(
     }
 }
 fn configure(stream: &UnixStream, timeout: Duration) -> io::Result<()> {
-    // BSD accept inherits the listener's nonblocking mode. The authenticated
-    // handshake is blocking with deadlines on both sides, including macOS.
     stream.set_nonblocking(false)?;
     stream.set_read_timeout(Some(timeout))?;
     stream.set_write_timeout(Some(timeout))
@@ -670,8 +621,6 @@ mod tests {
             move || {
                 let mut stream = UnixStream::connect(path).unwrap();
                 stream.write_all(b"wrong\n").unwrap();
-                // Keep the unauthorized peer connected until authentication is
-                // checked; an early disconnect exercises a different error.
                 let _ = hold_peer.recv_timeout(Duration::from_secs(2));
             }
         });

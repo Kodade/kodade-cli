@@ -1,11 +1,3 @@
-//! Session layout persistence (#9).
-//!
-//! The daemon writes a versioned JSON snapshot of its layout — workspaces, tabs,
-//! trees, pane titles, cwds, and the command each pane was spawned with — to a
-//! per-session state file, debounced so PTY output never triggers a write. On a
-//! cold start the daemon rebuilds that layout with fresh panes. Scrollback is
-//! never persisted (secrets risk); only structure and metadata are.
-
 #[cfg(unix)]
 use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 #[cfg(test)]
@@ -22,19 +14,12 @@ use std::{
 use anyhow::{Context, Result};
 use serde::Deserialize;
 
-/// Debounce window: layout changes within this span collapse into one write.
 pub const DEBOUNCE: Duration = Duration::from_millis(500);
 
-/// Makes same-process state-file temps distinct. `create_new` below is still
-/// the authority when another process happens to choose the same path.
 static TEMP_SEQUENCE: AtomicU64 = AtomicU64::new(0);
 
-/// The session-file types now live in the proto crate so `layout export` /
-/// `layout apply` can carry them on the wire (#16); persistence keeps using
-/// them under these names.
 pub use kodade_cli_proto::{PaneFile, SessionFile, TabFile, WorkspaceFile};
 
-/// State directory for the current platform, honoring `XDG_STATE_HOME`.
 pub fn state_dir() -> Option<PathBuf> {
     let xdg = env::var_os("XDG_STATE_HOME").map(PathBuf::from);
     state_dir_for(
@@ -44,7 +29,6 @@ pub fn state_dir() -> Option<PathBuf> {
     )
 }
 
-/// Pure resolver behind [`state_dir`] so the platform rules can be unit-tested.
 fn state_dir_for(xdg: Option<&Path>, home: Option<&Path>, is_macos: bool) -> Option<PathBuf> {
     if let Some(xdg) = xdg {
         return Some(xdg.join("kodade-cli"));
@@ -57,14 +41,10 @@ fn state_dir_for(xdg: Option<&Path>, home: Option<&Path>, is_macos: bool) -> Opt
     }
 }
 
-/// Path of a session's state file: `<state_dir>/sessions/<name>.json`.
 pub fn session_file_path(name: &str) -> Option<PathBuf> {
     Some(state_dir()?.join("sessions").join(format!("{name}.json")))
 }
 
-/// Read and validate a session file. `Ok(None)` means "no file, start fresh";
-/// `Err` means the file exists but is corrupt/foreign — the caller should move
-/// it aside via [`quarantine`] and start clean.
 pub fn read_session_file(path: &Path) -> Result<Option<SessionFile>> {
     let text = match fs::read_to_string(path) {
         Ok(text) => text,
@@ -76,8 +56,6 @@ pub fn read_session_file(path: &Path) -> Result<Option<SessionFile>> {
     Ok(Some(file))
 }
 
-/// Rename a bad state file to `<name>.json.broken` so a clean start does not
-/// silently discard it. Best-effort: a failure here should never stop startup.
 pub fn quarantine(path: &Path) {
     let broken = path.with_extension("json.broken");
     if let Err(error) = fs::rename(path, &broken) {
@@ -93,16 +71,12 @@ pub fn quarantine(path: &Path) {
     }
 }
 
-/// Atomically and durably publish a session file. Every writer claims a unique
-/// same-directory temp file, syncs its content, then renames it over the old
-/// state and syncs the directory. A concurrent writer's temp is never reused.
 pub fn write_session_file(path: &Path, file: &SessionFile) -> Result<()> {
     let mut bytes = serde_json::to_vec_pretty(file).context("serialize session state")?;
     bytes.push(b'\n');
     write_private_file(path, &bytes).context("publish session state")
 }
 
-/// Atomically publish private terminal data with owner-only permissions.
 pub fn write_private_file(path: &Path, bytes: &[u8]) -> Result<()> {
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent).context("create private state directory")?;
@@ -125,7 +99,6 @@ pub fn write_private_file(path: &Path, bytes: &[u8]) -> Result<()> {
     sync_parent(path)
 }
 
-/// Removes a temp file only while this writer still owns that pathname.
 struct TempGuard(Option<PathBuf>);
 
 impl TempGuard {
@@ -154,8 +127,6 @@ fn create_unique_temp(path: &Path) -> Result<(PathBuf, fs::File)> {
         .file_name()
         .ok_or_else(|| anyhow::anyhow!("session state path has no file name"))?
         .to_string_lossy();
-    // `create_new` is the authority: a check followed by opening would race
-    // another process choosing the same candidate.
     for _ in 0..32 {
         let sequence = TEMP_SEQUENCE.fetch_add(1, Ordering::Relaxed);
         let candidate = parent.join(format!(".{name}.{}.{}.tmp", std::process::id(), sequence));
@@ -182,8 +153,6 @@ fn sync_parent(path: &Path) -> Result<()> {
         .context("sync session state directory")
 }
 
-/// Remove a session's state file (and any leftover temp), e.g. on an explicit
-/// `kill-session` so the session does not resurrect on the next cold start.
 pub fn remove_session_file(name: &str) {
     if let Some(path) = session_file_path(name) {
         let _ = fs::remove_file(&path);
@@ -192,10 +161,6 @@ pub fn remove_session_file(name: &str) {
     }
 }
 
-/// Daemon-side view of `~/.config/kodade-cli/config.toml`. Only `[session]
-/// resume_agents` and `[worktrees] directory` are read here; the client owns the
-/// full config (#20). Unknown keys and tables are ignored, so the shared file
-/// loads for either side.
 #[derive(Debug, Default, Deserialize)]
 struct DaemonConfig {
     #[serde(default)]
@@ -206,14 +171,10 @@ struct DaemonConfig {
 
 #[derive(Debug, Default, Deserialize)]
 struct WorktreesConfig {
-    /// Root directory git-worktree workspaces are created under (#22).
     #[serde(default)]
     directory: Option<String>,
 }
 
-/// Root directory for git-worktree workspaces (#22): `[worktrees] directory`
-/// from the shared config, with a leading `~` expanded, defaulting to
-/// `~/.kodade/worktrees`.
 pub fn worktrees_directory() -> PathBuf {
     let home = dirs::home_dir();
     let configured = home
@@ -229,7 +190,6 @@ pub fn worktrees_directory() -> PathBuf {
     }
 }
 
-/// Expand a leading `~` to the home directory; other paths pass through.
 fn expand_tilde(token: &str, home: Option<&std::path::Path>) -> PathBuf {
     match (token.strip_prefix("~/"), home) {
         (Some(rest), Some(home)) => home.join(rest),
@@ -240,8 +200,6 @@ fn expand_tilde(token: &str, home: Option<&std::path::Path>) -> PathBuf {
     }
 }
 
-/// Whether restored agent panes should re-run their resume command. Any read or
-/// parse failure is treated as `false` (the safe default).
 pub fn resume_agents_setting() -> bool {
     session_settings().resume_agents
 }
@@ -257,17 +215,13 @@ pub fn session_settings() -> kodade_cli_proto::SessionSettings {
         .unwrap_or_default()
 }
 
-/// Number of debounced writes produced by change events at the given instants.
-/// The first change in a quiet period arms a `window` timer; every change that
-/// lands before the timer expires collapses into that one write. Pins down the
-/// coalescing contract the runtime persist loop implements (test-only).
 #[cfg(test)]
 fn debounced_writes(changes: &[Instant], window: Duration) -> usize {
     let mut writes = 0;
     let mut armed_until: Option<Instant> = None;
     for &change in changes {
         match armed_until {
-            Some(deadline) if change < deadline => {} // absorbed into the pending write
+            Some(deadline) if change < deadline => {}
             _ => {
                 writes += 1;
                 armed_until = Some(change + window);
@@ -283,8 +237,6 @@ mod tests {
     use kodade_cli_proto::{LayoutTree, PaneId, SplitAxis, SESSION_FILE_VERSION as VERSION};
 
     fn sample_file() -> SessionFile {
-        // Two workspaces, three tabs, four panes: ws "one" has a split tab of
-        // two panes plus a single-pane tab; ws "two" has one single-pane tab.
         SessionFile {
             version: VERSION,
             name: "demo".into(),
@@ -380,7 +332,6 @@ mod tests {
     #[test]
     fn validate_rejects_trees_naming_missing_panes() {
         let mut file = sample_file();
-        // Point a leaf at a pane with no matching entry.
         file.workspaces[1].tabs[0].tree = LayoutTree::Leaf { pane: PaneId(999) };
         assert!(file.validate().is_err());
     }
@@ -478,8 +429,6 @@ mod tests {
         ));
         let path = dir.join("sessions").join("demo.json");
         fs::create_dir_all(path.parent().unwrap()).unwrap();
-        // A concurrent writer may have already claimed the old fixed temp name.
-        // Publishing our state must not overwrite or remove its in-progress file.
         let other_temp = path.with_extension("json.tmp");
         fs::write(&other_temp, "other writer").unwrap();
 
@@ -530,12 +479,10 @@ mod tests {
     #[test]
     fn debounce_coalesces_rapid_changes_into_one_write() {
         let start = Instant::now();
-        // Ten changes all within the 500 ms window collapse into one write.
         let rapid: Vec<Instant> = (0..10)
             .map(|n| start + Duration::from_millis(n * 5))
             .collect();
         assert_eq!(debounced_writes(&rapid, DEBOUNCE), 1);
-        // A change past the window opens a second write.
         let spaced = [start, start + Duration::from_millis(600)];
         assert_eq!(debounced_writes(&spaced, DEBOUNCE), 2);
         assert_eq!(debounced_writes(&[], DEBOUNCE), 0);

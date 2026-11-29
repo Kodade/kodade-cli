@@ -1,4 +1,3 @@
-# Identification uses the documented `devin` CLI entrypoint only.
 name = "devin"
 display = "Devin"
 process = ["devin"]

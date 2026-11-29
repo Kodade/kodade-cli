@@ -1,5 +1,3 @@
-//! Load one bounded image on the daemon machine, independent of its clients.
-
 use anyhow::{bail, ensure, Context, Result};
 use base64::{engine::general_purpose::STANDARD, Engine};
 use flate2::{Decompress, FlushDecompress, Status};
@@ -24,7 +22,6 @@ pub(super) fn load(params: &BTreeMap<String, String>, encoded: &[u8]) -> Result<
     match params.get("o").map(String::as_str) {
         None => Ok(bytes),
         Some("z") => {
-            // One extra byte distinguishes a full valid image from a bomb.
             let mut output = vec![0; MAX_IMAGE + 1];
             let mut decoder = Decompress::new(true);
             let status = decoder
@@ -52,7 +49,6 @@ fn read_file(params: &BTreeMap<String, String>, payload: &[u8]) -> Result<Vec<u8
         "invalid image path"
     );
     let path = Path::new(name);
-    // Resolve symlinks as the protocol requires, then exclude pseudo files.
     let resolved = path.canonicalize().context("image file unavailable")?;
     #[cfg(unix)]
     ensure!(
@@ -77,7 +73,6 @@ fn read_file(params: &BTreeMap<String, String>, payload: &[u8]) -> Result<Vec<u8
     #[cfg(unix)]
     {
         use std::os::unix::fs::OpenOptionsExt;
-        // Checking metadata alone races a producer replacing a file with FIFO.
         options.custom_flags(libc::O_NONBLOCK | libc::O_CLOEXEC);
     }
     let file = options.open(&resolved).context("cannot open image file")?;
@@ -87,8 +82,6 @@ fn read_file(params: &BTreeMap<String, String>, payload: &[u8]) -> Result<Vec<u8
     read_range(file, params)
 }
 
-/// A pane may only consume media it owns. Verify the descriptor after opening
-/// so a rename between pathname checks cannot substitute another user's file.
 #[cfg(unix)]
 fn verify_owner(file: &File) -> Result<()> {
     use std::os::unix::fs::MetadataExt;
@@ -156,15 +149,10 @@ fn read_shared_memory(params: &BTreeMap<String, String>, payload: &[u8]) -> Resu
         "invalid shared memory name"
     );
     let name = CString::new(payload).context("invalid shared memory name")?;
-    // SAFETY: name is a NUL-terminated string that outlives the call; shm_open
-    // returns a new descriptor or -1 and reads nothing else.
     let fd = unsafe { libc::shm_open(name.as_ptr(), libc::O_RDONLY, 0) };
     ensure!(fd >= 0, "shared memory unavailable");
-    // SAFETY: fd was just returned by shm_open and nothing else owns it, so File may close it.
     let file = unsafe { File::from_raw_fd(fd) };
     verify_owner(&file)?;
-    // Once opened, our descriptor stays valid and no path is left behind.
-    // SAFETY: name is a NUL-terminated string that outlives the call.
     unsafe {
         libc::shm_unlink(name.as_ptr());
     }
@@ -178,7 +166,6 @@ fn read_shared_memory(params: &BTreeMap<String, String>, payload: &[u8]) -> Resu
     }
 }
 
-// BSD shared-memory descriptors support mapping but not ordinary read(2).
 #[cfg(all(unix, not(target_os = "linux")))]
 fn read_shared_mapping(file: File, params: &BTreeMap<String, String>) -> Result<Vec<u8>> {
     use std::os::fd::AsRawFd;
@@ -194,14 +181,11 @@ fn read_shared_mapping(file: File, params: &BTreeMap<String, String>) -> Result<
         size > 0 && size <= available && size <= MAX_IMAGE as u64,
         "invalid shared memory image range"
     );
-    // SAFETY: sysconf takes a scalar name and touches no memory.
     let page = unsafe { libc::sysconf(libc::_SC_PAGESIZE) };
     ensure!(page > 0, "cannot determine shared memory page size");
     let aligned = offset / page as u64 * page as u64;
     let delta = (offset - aligned) as usize;
     let length = size as usize + delta;
-    // SAFETY: the kernel chooses the address; the descriptor is open, length is non-zero and
-    // offset is page-aligned. The result is checked against MAP_FAILED below.
     let mapping = unsafe {
         libc::mmap(
             std::ptr::null_mut(),
@@ -216,12 +200,9 @@ fn read_shared_mapping(file: File, params: &BTreeMap<String, String>) -> Result<
         mapping != libc::MAP_FAILED,
         "cannot map shared memory image"
     );
-    // SAFETY: the mapping is length bytes of readable memory, and delta + size equals length,
-    // so the slice stays inside it; it is copied before the unmap below.
     let bytes = unsafe {
         std::slice::from_raw_parts(mapping.cast::<u8>().add(delta), size as usize).to_vec()
     };
-    // SAFETY: mapping and length are exactly what mmap returned, and no borrow of it remains.
     unsafe {
         libc::munmap(mapping, length);
     }
