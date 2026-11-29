@@ -1,10 +1,7 @@
-//! Agent integration configuration. User-owned hooks and settings survive updates.
-
 use anyhow::{anyhow, bail, Context, Result};
 use serde_json::{json, Value};
 use std::{fs, path::Path};
 
-/// Integrations that install a lifecycle hook / notify entry for a known agent.
 pub const INTEGRATIONS: &[&str] = &[
     "claude-code",
     "codex",
@@ -25,12 +22,9 @@ pub const INTEGRATIONS: &[&str] = &[
     "pi",
 ];
 
-/// Marker shared by every Ködade-managed hook command. It is deliberately
-/// distinct from a user's arbitrary `kodade-cli` invocation.
 const REPORT_PREFIX: &str = "KODADE_INTEGRATION=kodade-cli;";
 const LEGACY_REPORT_PREFIX: &str = "kodade-cli agent report $KODADE_PANE ";
 
-/// Command each hook/notify entry runs; `state` is the state it reports.
 fn report_command(state: &str, source: &str, agent: &str) -> String {
     format!(
         "{REPORT_PREFIX} if [ -n \"${{KODADE_PANE:-}}\" ] && [ -n \"${{KODADE_SOCKET:-}}\" ]; then \"${{KODADE_BIN:-kodade-cli}}\" agent report \"$KODADE_PANE\" {state} --source {source} --native-agent {agent} --hook-json >/dev/null 2>&1 || true; fi"
@@ -41,7 +35,6 @@ fn is_report_command(command: &str) -> bool {
     command.starts_with(REPORT_PREFIX) || command.starts_with(LEGACY_REPORT_PREFIX)
 }
 
-/// List every known integration and whether its config directory is present.
 pub fn integrate_list() -> Result<()> {
     let home = dirs::home_dir();
     for agent in INTEGRATIONS {
@@ -96,7 +89,6 @@ pub fn integrate_list() -> Result<()> {
             _ => home.as_ref().map(|home| home.join(target)),
         };
         let available = match &path {
-            // "available" = the agent's config directory exists on this machine.
             Some(path) => path.parent().map(|parent| parent.exists()).unwrap_or(false),
             None => false,
         };
@@ -109,9 +101,6 @@ pub fn integrate_list() -> Result<()> {
     Ok(())
 }
 
-/// Devin's documented hook configuration is Claude-compatible. Every payload
-/// includes a stable root `session_id`, which `report_command` records from
-/// stdin through `--hook-json`.
 fn devin_hooks() -> Value {
     json!({
         "SessionStart": [{ "hooks": [{ "type": "command", "command": report_command("idle", "kodade:devin", "devin") }] }],
@@ -158,7 +147,6 @@ pub fn unintegrate_devin() -> Result<()> {
     remove_hook_settings(&devin_config_dir(&home).join("config.json"))
 }
 
-/// Mastra Code stores flat command entries in its global hooks document.
 fn mastra_hooks() -> Value {
     let hook = |state| json!({ "type": "command", "command": report_command(state, "kodade:mastra", "mastra"), "timeout": 10_000 });
     json!({
@@ -187,12 +175,8 @@ pub fn unintegrate_mastra() -> Result<()> {
     remove_root_hook_settings(&home.join(".mastracode/hooks.json"))
 }
 
-/// Grok merges each JSON file in its hooks directory. Keep Ködade's entry in
-/// a dedicated file so installation never rewrites a user's hook document.
 fn grok_hooks() -> Value {
     let hook = |state| json!([{ "hooks": [{ "type": "command", "command": report_command(state, "kodade:grok", "grok"), "timeout": 10 }] }]);
-    // Grok's documented event table distinguishes lifecycle, active work, and
-    // attention/failure events. Keep the complete mapping in our owned file.
     json!({ "hooks": {
         "SessionStart": hook("idle"),
         "UserPromptSubmit": hook("working"),
@@ -248,17 +232,12 @@ pub fn unintegrate_grok() -> Result<()> {
     remove_owned_file(&grok_config_dir(&home).join("hooks/kodade-cli.json"))
 }
 
-/// Antigravity command hooks consume JSON on stdin and expect a JSON object on
-/// stdout. Its documented lifecycle does not expose a resume command, so this
-/// reports state only and deliberately does not persist `conversationId`.
 fn antigravity_report_command(state: &str) -> String {
     format!(
         "{REPORT_PREFIX} if [ -n \"${{KODADE_PANE:-}}\" ] && [ -n \"${{KODADE_SOCKET:-}}\" ]; then \"${{KODADE_BIN:-kodade-cli}}\" agent report \"$KODADE_PANE\" {state} --source kodade:antigravity --native-agent antigravity >/dev/null 2>&1 || true; fi; printf '{{}}\\n'"
     )
 }
 
-/// Antigravity discovers named hook blocks from `~/.gemini/config/hooks.json`.
-/// Ködade owns only its block, so sibling hook definitions remain intact.
 fn antigravity_hooks() -> Value {
     json!({
         "PreInvocation": [{
@@ -304,7 +283,6 @@ pub fn unintegrate_antigravity() -> Result<()> {
     )
 }
 
-/// Copilot CLI uses independently-loaded, versioned hook documents.
 fn copilot_hooks() -> Value {
     let command = |state| {
         json!({
@@ -347,8 +325,6 @@ pub fn unintegrate_copilot() -> Result<()> {
     )
 }
 
-/// Copilot CLI replaces its complete user configuration root when
-/// `COPILOT_HOME` is set, including the user hook directory.
 fn copilot_dir(
     home: Option<&Path>,
     configured: Option<std::ffi::OsString>,
@@ -540,8 +516,6 @@ pub fn unintegrate_claude_code() -> Result<()> {
     Ok(())
 }
 
-/// Codex hooks are a separate JSON document. Keeping Ködade entries there
-/// preserves any existing `notify` command in config.toml.
 fn codex_hooks() -> Value {
     json!({
         "Stop": [{ "hooks": [{ "type": "command", "command": report_command("done", "kodade:codex", "codex") }] }],
@@ -573,8 +547,6 @@ pub fn unintegrate_codex() -> Result<()> {
     Ok(())
 }
 
-/// Gemini has its own lifecycle event names; see geminicli.com/docs/hooks/.
-/// Its notification event covers tool permission requests.
 fn gemini_hooks() -> Value {
     json!({
         "AfterAgent": [{ "matcher": "*", "hooks": [{ "type": "command", "command": report_command("done", "kodade:gemini-cli", "gemini") }] }],
@@ -633,9 +605,6 @@ pub fn unintegrate_pi() -> Result<()> {
     Ok(())
 }
 
-/// OMP keeps its Pi-compatible agent resources below its own config directory.
-/// `omp config path` reports `~/.omp/agent` by default; PI_CONFIG_DIR selects
-/// a different relative config directory.
 fn omp_agent_dir(home: &Path) -> std::path::PathBuf {
     let config = std::env::var_os("PI_CONFIG_DIR").unwrap_or_else(|| ".omp".into());
     let config = std::path::PathBuf::from(config);
@@ -668,9 +637,6 @@ pub fn unintegrate_omp() -> Result<()> {
     remove_owned_file(&omp_agent_dir(&home).join("extensions/kodade-cli-agent-state.ts"))
 }
 
-/// Kilo auto-loads TypeScript plugins from its global `plugin/` directory.
-/// Kilo documents session lifecycle events, but not a CLI flag that resumes a
-/// specific session ID, so this adapter deliberately reports lifecycle only.
 pub fn integrate_kilo(write: bool) -> Result<()> {
     let home = dirs::home_dir().ok_or_else(|| anyhow!("home directory unavailable"))?;
     let path = home.join(".config/kilo/plugin/kodade-cli-agent-state.ts");
@@ -698,8 +664,6 @@ pub fn unintegrate_kilo() -> Result<()> {
     remove_owned_file(&home.join(".config/kilo/plugin/kodade-cli-agent-state.ts"))
 }
 
-/// Hermes discovers Python plugins in `~/.hermes/plugins/`. The callbacks use
-/// its documented session ID and lifecycle arguments without parsing payloads.
 pub fn integrate_hermes(write: bool) -> Result<()> {
     let home = dirs::home_dir().ok_or_else(|| anyhow!("home directory unavailable"))?;
     let path = home.join(".hermes/plugins/kodade_cli_agent_state/__init__.py");
@@ -770,8 +734,6 @@ fn remove_owned_file(path: &Path) -> Result<()> {
     }
 }
 
-/// Pi 0.85.1's installed extension documentation verifies these lifecycle
-/// events and the global extension location. It stays silent outside a TUI pane.
 fn pi_extension() -> &'static str {
     r#"// Installed by Ködade CLI. Pi 0.85.1 extension API.
 import { spawn } from "node:child_process";
@@ -818,8 +780,6 @@ export default function (pi) {
 "#
 }
 
-/// Kilo's plugin API supplies session lifecycle events. Its public CLI
-/// documentation does not expose an ID-based resume flag, so omit native ID.
 fn kilo_plugin() -> &'static str {
     r#"// Installed by Ködade CLI. Kilo plugin API.
 import { spawn } from "node:child_process";
@@ -848,13 +808,10 @@ export default { id: "kodade-cli-agent-state", server };
 "#
 }
 
-/// Hermes' documented plugin callbacks include `session_id`, session start/end,
-/// LLM start/end, and approval lifecycle. Spawn preserves the interactive TUI.
 fn hermes_plugin() -> &'static str {
     r#"# Installed by Ködade CLI. Hermes plugin API.
 import os
 import subprocess
-
 
 def _report(state, session_id=None):
     pane = os.environ.get("KODADE_PANE")
@@ -870,7 +827,6 @@ def _report(state, session_id=None):
     except OSError:
         pass
 
-
 def _start(session_id=None, **_kwargs): _report("working", session_id)
 def _done(session_id=None, **_kwargs): _report("done", session_id)
 def _blocked(session_id=None, **_kwargs): _report("blocked", session_id)
@@ -884,8 +840,6 @@ def register(ctx):
 "#
 }
 
-/// OpenCode documents auto-loaded local plugins and `session.status` events.
-/// The adapter deliberately reports only the documented busy/idle states.
 fn opencode_plugin() -> &'static str {
     r#"// Installed by Ködade CLI. OpenCode plugin API (official docs fixture).
 import { spawn } from "node:child_process";
@@ -910,9 +864,6 @@ export const KodadeCli = async () => ({
 "#
 }
 
-/// Opt-in manifest refresh: download the manifest index and each listed file
-/// from the repo's `main` into the user override directory. This is the only
-/// command that ever touches the network.
 pub fn update_manifests() -> Result<()> {
     const BASE: &str = "https://raw.githubusercontent.com/Kodade/kodade-cli/main/crates/kodade-cli-daemon/manifests/";
     let home = dirs::home_dir().ok_or_else(|| anyhow!("home directory unavailable"))?;
@@ -925,7 +876,6 @@ pub fn update_manifests() -> Result<()> {
         validate_download(name, &contents)?;
         downloads.push((name, contents));
     }
-    // Download and validate everything before changing a working installation.
     for (name, contents) in downloads {
         let path = dir.join(name);
         crate::atomic_file::write(&path, contents.as_bytes())?;
@@ -966,7 +916,6 @@ fn manifest_names(index: &str) -> Result<Vec<&str>> {
     Ok(names)
 }
 
-/// Fetch a URL with the system `curl` so no HTTP crate enters the dependency set.
 fn curl(url: &str) -> Result<String> {
     let output = std::process::Command::new("curl")
         .args([
@@ -995,8 +944,6 @@ fn claude_hooks() -> Value {
     })
 }
 
-/// Merge a JSON hooks map into a Claude-style `settings.json` without dropping
-/// existing keys or re-adding a hook whose command is already present.
 fn merge_hook_settings(path: &Path, new_hooks: &Value) -> Result<()> {
     let mut settings: Value = match fs::read_to_string(path) {
         Ok(source) => serde_json::from_str(&source).context("parse settings.json")?,
@@ -1090,7 +1037,6 @@ fn merge_hooks_value(settings: &mut Value, new_hooks: &Value) -> Result<()> {
         .as_object_mut()
         .ok_or_else(|| anyhow!("hooks must be an object"))?;
     for destination in hooks.values_mut().filter_map(Value::as_array_mut) {
-        // Replace only our hooks; users can share an entry and its matcher.
         destination.retain_mut(|entry| {
             if entry["command"].as_str().is_some_and(is_report_command) {
                 return false;
@@ -1103,7 +1049,6 @@ fn merge_hooks_value(settings: &mut Value, new_hooks: &Value) -> Result<()> {
             nested.len() == before || !nested.is_empty()
         });
     }
-    // Empty obsolete managed events can be removed; unrelated values survive.
     hooks.retain(|_, entries| !entries.as_array().is_some_and(Vec::is_empty));
     for (event, entries) in new_hooks.as_object().expect("hooks object") {
         let destination = hooks
@@ -1116,8 +1061,6 @@ fn merge_hooks_value(settings: &mut Value, new_hooks: &Value) -> Result<()> {
     Ok(())
 }
 
-/// Remove only command entries generated by Ködade. Empty event arrays are
-/// pruned, while every user setting, matcher, and sibling hook remains.
 fn remove_hook_settings(path: &Path) -> Result<()> {
     let source = match fs::read_to_string(path) {
         Ok(source) => source,
@@ -1535,7 +1478,6 @@ mod tests {
         let temp = std::env::temp_dir().join(format!("kodade-cli-hooks-{}", std::process::id()));
         let path = temp.join("settings.json");
         fs::create_dir_all(&temp).unwrap();
-        // Seed a retired Stop->idle hook plus an unrelated user hook.
         fs::write(
             &path,
             r#"{"theme":"dark","hooks":{"Stop":[{"hooks":[{"type":"command","command":"kodade-cli agent report $KODADE_PANE idle -s \"$KODADE_SESSION\""}]},{"hooks":[{"type":"command","command":"echo keep"}]}]}}"#,
@@ -1546,12 +1488,10 @@ mod tests {
         let settings: Value = serde_json::from_str(&fs::read_to_string(&path).unwrap()).unwrap();
         assert_eq!(settings["theme"], "dark");
         let stop = settings["hooks"]["Stop"].as_array().unwrap();
-        // The retired idle hook is replaced (not duplicated); the user hook stays.
         assert_eq!(stop.len(), 2);
         assert!(stop
             .iter()
             .any(|entry| entry["hooks"][0]["command"] == "echo keep"));
-        // The Ködade Stop hook now reports `done`, not the retired `idle`.
         assert!(stop.iter().any(|entry| {
             entry["hooks"][0]["command"]
                 .as_str()
