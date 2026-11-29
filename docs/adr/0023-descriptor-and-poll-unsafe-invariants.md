@@ -15,7 +15,9 @@ These invariants must hold at every `unsafe` site:
   sole ownership. `Session::import_handoff` and `Pane::import_handoff` are
   `unsafe fn`: every descriptor must be open and owned by the caller, who must
   not use or close it afterwards. `into_raw_fd` releases our ownership to the pane.
-- `read_pty`: the `poll` call receives one initialized `pollfd` that outlives it.
+- `read_pty`: the `poll` call receives a two-element array of initialized
+  `pollfd`s (PTY and `ReaderWake`) that outlives it; both descriptors are owned
+  by the reader's `File` and its `ReaderControl`, which outlive the call.
 - PTY IO (`pty_io.rs`): `fcntl` with `F_DUPFD_CLOEXEC`, `F_GETFL` and `F_SETFL`
   take scalar arguments and report bad descriptors; the duplicate is fresh and
   unowned by anything else; `poll` gets one initialized `pollfd` that lives
