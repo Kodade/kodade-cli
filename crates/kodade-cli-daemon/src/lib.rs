@@ -39,11 +39,11 @@ use std::{
 use anyhow::{anyhow, bail, Context, Result};
 use base64::{engine::general_purpose::STANDARD, Engine};
 use kodade_cli_proto::{
-    decode, encode, schema_message, AgentInfo, AgentStateKind, CellColor, ClientMessage, Direction,
-    Event, InvocationContext, LayoutSnapshot, LayoutTree, ManifestInfo, NativeSession,
-    Notification, PaneId, PaneSnapshot, QueryKind, Run, Screen, ServerMessage, SidebarTabInfo,
-    SplitAxis, TabId, TabInfo, WorkspaceId, WorkspaceInfo, ATTR_BOLD, ATTR_DIM, ATTR_INVERSE,
-    ATTR_ITALIC, ATTR_UNDERLINE, PROTOCOL_VERSION,
+    decode, encode, schema_message, AgentInfo, AgentStateKind, CellColor, CellPixels,
+    ClientMessage, Direction, Event, InvocationContext, LayoutSnapshot, LayoutTree, ManifestInfo,
+    NativeSession, Notification, PaneId, PaneSnapshot, QueryKind, Run, Screen, ServerMessage,
+    SidebarTabInfo, SplitAxis, TabId, TabInfo, WorkspaceId, WorkspaceInfo, ATTR_BOLD, ATTR_DIM,
+    ATTR_INVERSE, ATTR_ITALIC, ATTR_UNDERLINE, PROTOCOL_VERSION,
 };
 use portable_pty::{native_pty_system, CommandBuilder, MasterPty, PtySize};
 use tokio::{
@@ -61,6 +61,7 @@ struct Session {
     updates: broadcast::Sender<()>,
     shutdown: broadcast::Sender<()>,
     size: Mutex<(u16, u16)>,
+    cell_pixels: Mutex<Option<CellPixels>>,
     manifests: Mutex<Vec<manifest::Manifest>>,
     layout_generation: AtomicU64,
     output_generation: Arc<AtomicU64>,
@@ -983,6 +984,7 @@ impl Session {
             upgrading: broadcast::channel(16).0,
             upgrade_lock: Mutex::new(()),
             handoff_active: AtomicBool::new(false),
+            cell_pixels: Mutex::new(None),
         };
         let pane = session.new_pane("shell", None, None)?;
         let tab = Tab {
@@ -1046,6 +1048,7 @@ impl Session {
             upgrading: broadcast::channel(16).0,
             upgrade_lock: Mutex::new(()),
             handoff_active: AtomicBool::new(false),
+            cell_pixels: Mutex::new(None),
         };
         let mut resumed_native_sessions = HashSet::new();
         let replay = if session.pane_history {
@@ -1396,6 +1399,7 @@ impl Session {
             upgrading: broadcast::channel(16).0,
             upgrade_lock: Mutex::new(()),
             handoff_active: AtomicBool::new(false),
+            cell_pixels: Mutex::new(None),
         };
         let mut runtimes: HashMap<u64, (handoff::PaneRuntime, OwnedFd)> = manifest
             .panes
@@ -1651,6 +1655,9 @@ impl Session {
             replay,
             env,
         )?);
+        if let Some(cell_pixels) = *self.cell_pixels.lock().expect("cell pixel lock poisoned") {
+            pane.set_cell_pixels(cell_pixels)?;
+        }
         self.panes
             .lock()
             .expect("pane lock poisoned")
@@ -1961,9 +1968,19 @@ impl Session {
             self.resize_view_locked(view)?;
             return self.set_view_terminal_colors(view);
         }
-        if let ClientMessage::Hello { cols, rows, .. } | ClientMessage::Resize { cols, rows } =
-            message
+        if let ClientMessage::Hello {
+            cols,
+            rows,
+            cell_pixels,
+            ..
+        }
+        | ClientMessage::Resize {
+            cols,
+            rows,
+            cell_pixels,
+        } = message
         {
+            self.set_cell_pixels(cell_pixels)?;
             view.cols = cols;
             view.rows = rows;
             let _dispatch = self
@@ -2585,6 +2602,25 @@ impl Session {
         Ok(())
     }
 
+    fn set_cell_pixels(&self, cell_pixels: Option<CellPixels>) -> Result<()> {
+        let Some(cell_pixels) = cell_pixels else {
+            return Ok(());
+        };
+        *self
+            .cell_pixels
+            .lock()
+            .map_err(|_| anyhow!("cell pixel lock poisoned"))? = Some(cell_pixels);
+        for pane in self
+            .panes
+            .lock()
+            .map_err(|_| anyhow!("pane lock poisoned"))?
+            .values()
+        {
+            pane.set_cell_pixels(cell_pixels)?;
+        }
+        Ok(())
+    }
+
     fn resize_view_locked(&self, view: &ClientView) -> Result<()> {
         *self
             .size
@@ -2711,8 +2747,16 @@ impl Session {
                 cols,
                 rows,
                 version: _,
+                cell_pixels,
             }
-            | ClientMessage::Resize { cols, rows } => self.resize(cols, rows)?,
+            | ClientMessage::Resize {
+                cols,
+                rows,
+                cell_pixels,
+            } => {
+                self.set_cell_pixels(cell_pixels)?;
+                self.resize(cols, rows)?
+            }
             ClientMessage::SetCompactView { .. } | ClientMessage::SetTerminalColors { .. } => {}
             ClientMessage::Input { bytes } => {
                 let state = self
@@ -4678,6 +4722,15 @@ impl Pane {
         resize_parser(&mut parser, rows, cols);
         Ok(())
     }
+    fn set_cell_pixels(&self, cell_pixels: CellPixels) -> Result<()> {
+        self.parser
+            .lock()
+            .map_err(|_| anyhow!("PTY parser lock poisoned"))?
+            .callbacks_mut()
+            .graphics
+            .set_cell_pixels(cell_pixels);
+        Ok(())
+    }
     fn write(&self, bytes: &[u8]) -> Result<()> {
         let mut writer = self
             .writer
@@ -6168,6 +6221,7 @@ mod tests {
                     cols: 80,
                     rows: 24,
                     version: PROTOCOL_VERSION,
+                    cell_pixels: None,
                 })
                 .unwrap(),
             )
@@ -6418,6 +6472,7 @@ mod tests {
                         cols: 80,
                         rows: 24,
                         version: PROTOCOL_VERSION,
+                        cell_pixels: None,
                     })
                     .unwrap(),
                 )
@@ -8310,6 +8365,57 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn reported_cell_pixels_reach_existing_and_new_pane_graphics() {
+        let session = Session::spawn(120, 30, "cell-pixels".into()).unwrap();
+        let cell_pixels_of = |session: &Session| {
+            session
+                .panes
+                .lock()
+                .unwrap()
+                .values()
+                .map(|pane| {
+                    pane.parser
+                        .lock()
+                        .unwrap()
+                        .callbacks()
+                        .graphics
+                        .cell_pixels()
+                })
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(cell_pixels_of(&session), [graphics::FALLBACK_CELL_PIXELS]);
+        let reported = CellPixels {
+            width: 10,
+            height: 15,
+        };
+        let mut view = session.new_client_view().unwrap();
+        session
+            .handle_view(
+                ClientMessage::Resize {
+                    cols: 120,
+                    rows: 30,
+                    cell_pixels: Some(reported),
+                },
+                &mut view,
+            )
+            .unwrap();
+        assert_eq!(cell_pixels_of(&session), [reported]);
+        session.handle(ClientMessage::SplitRight).unwrap();
+        assert_eq!(cell_pixels_of(&session), [reported, reported]);
+        session
+            .handle_view(
+                ClientMessage::Resize {
+                    cols: 100,
+                    rows: 30,
+                    cell_pixels: None,
+                },
+                &mut view,
+            )
+            .unwrap();
+        assert_eq!(cell_pixels_of(&session), [reported, reported]);
+    }
+
+    #[tokio::test]
     async fn compact_focus_and_input_restore_the_interacting_clients_pty_size() {
         let session = Session::spawn(120, 30, "compact-size".into()).unwrap();
         session.handle(ClientMessage::SplitRight).unwrap();
@@ -8332,6 +8438,7 @@ mod tests {
                 ClientMessage::Resize {
                     cols: 120,
                     rows: wide.rows,
+                    cell_pixels: None,
                 },
                 &mut wide,
             )
@@ -8564,6 +8671,7 @@ mod tests {
                         cols,
                         rows,
                         version: PROTOCOL_VERSION,
+                        cell_pixels: None,
                     })
                     .unwrap(),
                 )
@@ -8725,6 +8833,7 @@ mod tests {
                     cols: 80,
                     rows: 24,
                     version: PROTOCOL_VERSION,
+                    cell_pixels: None,
                 })
                 .unwrap(),
             )
@@ -9031,6 +9140,7 @@ mod tests {
                     cols: 80,
                     rows: 24,
                     version: PROTOCOL_VERSION,
+                    cell_pixels: None,
                 })
                 .unwrap(),
             )
@@ -9113,6 +9223,7 @@ mod tests {
                     cols: 80,
                     rows: 24,
                     version: PROTOCOL_VERSION + 1,
+                    cell_pixels: None,
                 })
                 .unwrap(),
             )

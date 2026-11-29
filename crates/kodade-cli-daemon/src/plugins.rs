@@ -2,7 +2,12 @@ use anyhow::{anyhow, bail, Context, Result};
 use kodade_cli_proto::{PluginEventHook, PluginManifest};
 use serde::Deserialize;
 use std::{
-    collections::BTreeMap, fs, path::PathBuf, process::Stdio, sync::OnceLock, time::Duration,
+    collections::BTreeMap,
+    fs,
+    path::{Path, PathBuf},
+    process::Stdio,
+    sync::OnceLock,
+    time::Duration,
 };
 use tokio::{
     io::AsyncReadExt,
@@ -41,8 +46,7 @@ fn root() -> Result<PathBuf> {
         .join(".config/kodade-cli/plugins"))
 }
 
-pub fn load() -> Result<Vec<Hook>> {
-    let root = root()?;
+fn load(root: &Path) -> Result<Vec<Hook>> {
     let source = match fs::read_to_string(root.join("registry.toml")) {
         Ok(source) => source,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
@@ -103,13 +107,16 @@ fn validate_manifest(manifest: &PluginManifest, id: &str, version: &str) -> Resu
 }
 
 pub fn run(event: &str, session: String, socket: PathBuf, pane: Option<u64>) {
+    match root() {
+        Ok(root) => dispatch(root, event, session, socket, pane),
+        Err(error) => eprintln!("Ködade plugin registry: {error}"),
+    }
+}
+
+fn dispatch(root: PathBuf, event: &str, session: String, socket: PathBuf, pane: Option<u64>) {
     let event = event.to_string();
-    let Ok(runtime) = tokio::runtime::Handle::try_current() else {
-        eprintln!("Ködade plugin hook skipped outside Tokio runtime");
-        return;
-    };
-    runtime.spawn(async move {
-        let hooks = match load() {
+    hook_runtime().spawn(async move {
+        let hooks = match load(&root) {
             Ok(hooks) => hooks,
             Err(error) => {
                 eprintln!("Ködade plugin registry: {error}");
@@ -124,15 +131,23 @@ pub fn run(event: &str, session: String, socket: PathBuf, pane: Option<u64>) {
             let session = session.clone();
             let socket = socket.clone();
             let event = event.clone();
+            let root = root.clone();
             tokio::spawn(async move {
                 let _permit = permit;
-                run_hook(hook, event, session, socket, pane).await;
+                run_hook(&root, hook, event, session, socket, pane).await;
             });
         }
     });
 }
 
-async fn run_hook(hook: Hook, event: String, session: String, socket: PathBuf, pane: Option<u64>) {
+async fn run_hook(
+    root: &Path,
+    hook: Hook,
+    event: String,
+    session: String,
+    socket: PathBuf,
+    pane: Option<u64>,
+) {
     let mut command = tokio::process::Command::new("sh");
     command
         .args(["-lc", &hook.command])
@@ -157,7 +172,7 @@ async fn run_hook(hook: Hook, event: String, session: String, socket: PathBuf, p
         ),
         Err(error) => format!("[{event}] failed: {error}\n"),
     };
-    if let Err(error) = append_log(&hook.plugin, &entry).await {
+    if let Err(error) = append_log(root, &hook.plugin, &entry).await {
         eprintln!("Ködade plugin {} log write: {error}", hook.plugin);
     }
 }
@@ -230,9 +245,9 @@ async fn read_limited<R: tokio::io::AsyncRead + Unpin>(mut reader: R) -> Result<
     Ok(output)
 }
 
-async fn append_log(plugin: &str, entry: &str) -> Result<()> {
+async fn append_log(root: &Path, plugin: &str, entry: &str) -> Result<()> {
     let _guard = log_lock().lock().await;
-    let logs = root()?.join("logs");
+    let logs = root.join("logs");
     fs::create_dir_all(&logs)?;
     let path = logs.join(format!("{plugin}.log"));
     let contents = bounded_log(fs::read(&path).unwrap_or_default(), entry.as_bytes());
@@ -246,6 +261,17 @@ fn bounded_log(mut contents: Vec<u8>, entry: &[u8]) -> Vec<u8> {
         contents.drain(..contents.len() - MAX_LOG_BYTES as usize);
     }
     contents
+}
+fn hook_runtime() -> &'static tokio::runtime::Runtime {
+    static VALUE: OnceLock<tokio::runtime::Runtime> = OnceLock::new();
+    VALUE.get_or_init(|| {
+        tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(1)
+            .thread_name("kodade-plugin-hooks")
+            .enable_all()
+            .build()
+            .expect("build plugin hook runtime")
+    })
 }
 fn hook_semaphore() -> &'static std::sync::Arc<Semaphore> {
     static VALUE: OnceLock<std::sync::Arc<Semaphore>> = OnceLock::new();
@@ -364,6 +390,48 @@ mod tests {
         let _ = run_bounded_for(&mut command, Duration::from_secs(1)).await;
         tokio::time::sleep(Duration::from_millis(100)).await;
         assert!(!marker.exists());
+    }
+
+    #[test]
+    fn hooks_run_for_a_synchronous_caller_without_an_ambient_runtime() {
+        assert!(tokio::runtime::Handle::try_current().is_err());
+        let root = std::env::temp_dir().join(format!(
+            "kodade-hook-sync-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let plugin = root.join("demo");
+        fs::create_dir_all(&plugin).unwrap();
+        fs::write(
+            root.join("registry.toml"),
+            format!(
+                "[plugins.demo]\npath = {:?}\nenabled = true\nversion = \"1.0.0\"\n",
+                plugin.to_string_lossy()
+            ),
+        )
+        .unwrap();
+        fs::write(
+            plugin.join("kodade-plugin.toml"),
+            "manifest_version = 1\nid = \"demo\"\nname = \"Demo\"\nversion = \"1.0.0\"\n\n[[events]]\nevent = \"pane_opened\"\ncommand = \"printf %s \\\"$KODADE_PANE\\\" > fired\"\n",
+        )
+        .unwrap();
+        dispatch(
+            root.clone(),
+            "pane_opened",
+            "s".into(),
+            root.join("sock"),
+            Some(7),
+        );
+        let fired = plugin.join("fired");
+        let deadline = std::time::Instant::now() + Duration::from_secs(20);
+        while fs::read_to_string(&fired).ok().as_deref() != Some("7") {
+            assert!(std::time::Instant::now() < deadline, "hook never ran");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        let _ = fs::remove_dir_all(&root);
     }
 
     #[test]

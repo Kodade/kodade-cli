@@ -21,7 +21,9 @@ output pipe, and hooks are bounded units of work.
 - Daemon plugin hooks: the registry is reloaded on every event so disable,
   unlink and manifest changes take effect without interrupting live PTYs, and a
   broken plugin is reported and skipped rather than blocking the session. The
-  whole process group is killed once the hook finishes.
+  whole process group is killed once the hook finishes. Hooks run on a small
+  runtime the plugin module owns, so an event emitted from a synchronous caller
+  fires its hooks the same way as one emitted inside the daemon's runtime.
 - Every `unsafe` block rests on these invariants: the `pre_exec` closure calls
   only `setpgid`, which is async-signal-safe, and touches no locks, allocation
   or captured state after fork; `libc::kill` takes scalar arguments only; the

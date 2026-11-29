@@ -4,7 +4,12 @@ use std::collections::{BTreeMap, HashSet};
 
 use anyhow::{bail, Context, Result};
 use base64::{engine::general_purpose::STANDARD, Engine};
-use kodade_cli_proto::{ImageData, ImagePlacement};
+use kodade_cli_proto::{CellPixels, ImageData, ImagePlacement};
+
+pub const FALLBACK_CELL_PIXELS: CellPixels = CellPixels {
+    width: 8,
+    height: 16,
+};
 use serde::{Deserialize, Serialize};
 use unicode_width::UnicodeWidthChar;
 
@@ -380,6 +385,7 @@ pub struct Store {
     next_placement: u32,
     virtual_cells: BTreeMap<(bool, i32, u16), VirtualCell>,
     last_virtual_cell: Option<(bool, i32, u16)>,
+    cell_pixels: Option<CellPixels>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -576,7 +582,7 @@ impl Tracker {
                 return 0;
             }
             Control::EraseDisplay(mode) => {
-                store.erase_display(alternate, row, col, height, width, mode);
+                store.erase_display(alternate, row, col, mode);
                 return 0;
             }
             Control::EraseLine(mode) => {
@@ -663,6 +669,8 @@ struct HandoffStore {
     next_placement: u32,
     virtual_cells: Vec<(bool, i32, u16, VirtualCell)>,
     last_virtual_cell: Option<(bool, i32, u16)>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    cell_pixels: Option<CellPixels>,
 }
 
 impl From<&Store> for HandoffStore {
@@ -681,6 +689,7 @@ impl From<&Store> for HandoffStore {
                 .map(|(&(alternate, row, col), &cell)| (alternate, row, col, cell))
                 .collect(),
             last_virtual_cell: store.last_virtual_cell,
+            cell_pixels: store.cell_pixels,
         }
     }
 }
@@ -701,6 +710,7 @@ impl From<HandoffStore> for Store {
                 .map(|(alternate, row, col, cell)| ((alternate, row, col), cell))
                 .collect(),
             last_virtual_cell: store.last_virtual_cell,
+            cell_pixels: store.cell_pixels,
         }
     }
 }
@@ -761,6 +771,16 @@ impl HandoffState {
 }
 
 impl Store {
+    pub fn set_cell_pixels(&mut self, cell_pixels: CellPixels) {
+        if cell_pixels.width > 0 && cell_pixels.height > 0 {
+            self.cell_pixels = Some(cell_pixels);
+        }
+    }
+
+    pub(crate) fn cell_pixels(&self) -> CellPixels {
+        self.cell_pixels.unwrap_or(FALLBACK_CELL_PIXELS)
+    }
+
     pub fn resize_virtual_cells(&mut self, active: bool, row_delta: i32, rows: u16, cols: u16) {
         self.virtual_cells = self
             .virtual_cells
@@ -1138,15 +1158,7 @@ impl Store {
         self.erase_range(alternate, row, start, end);
     }
 
-    fn erase_display(
-        &mut self,
-        alternate: bool,
-        row: u16,
-        col: u16,
-        height: u16,
-        width: u16,
-        mode: u16,
-    ) {
+    fn erase_display(&mut self, alternate: bool, row: u16, col: u16, mode: u16) {
         match mode {
             0 => self.virtual_cells.retain(|&(alt, cell_row, cell_col), _| {
                 alt != alternate
@@ -1161,7 +1173,6 @@ impl Store {
             }),
             _ => self.clear_screen(alternate),
         }
-        let _ = (height, width);
         self.last_virtual_cell = None;
     }
 
@@ -1539,7 +1550,7 @@ impl Store {
                 id = self.next_image;
             }
             if action == "T" {
-                let spec = PlacementSpec::parse(&params, width, height)?;
+                let spec = PlacementSpec::parse(&params, width, height, self.cell_pixels())?;
                 let placement = number(&params, "p", 0)?;
                 if let Some(parent) = spec.parent {
                     self.validate_relative((id, placement), parent)?;
@@ -1596,7 +1607,8 @@ impl Store {
         }
         if matches!(action, "p" | "T") {
             let image = self.images.get(&id).context("image not found")?;
-            let spec = PlacementSpec::parse(&params, image.width, image.height)?;
+            let spec =
+                PlacementSpec::parse(&params, image.width, image.height, self.cell_pixels())?;
             let mut placement = number(&params, "p", 0)?;
             if placement == 0 {
                 self.next_placement = self.next_placement.wrapping_add(1).max(1);
@@ -1661,10 +1673,15 @@ struct PlacementSpec {
     relative_offset: (i32, i32),
 }
 impl PlacementSpec {
-    fn parse(params: &BTreeMap<String, String>, width: u32, height: u32) -> Result<Self> {
+    fn parse(
+        params: &BTreeMap<String, String>,
+        width: u32,
+        height: u32,
+        cell: CellPixels,
+    ) -> Result<Self> {
         let x_offset = number(params, "X", 0)?;
         let y_offset = number(params, "Y", 0)?;
-        if x_offset >= 8 || y_offset >= 16 {
+        if x_offset >= u32::from(cell.width) || y_offset >= u32::from(cell.height) {
             bail!("pixel placement offsets must fit within a cell");
         }
         let x = number(params, "x", 0)?.min(width);
@@ -1686,15 +1703,20 @@ impl PlacementSpec {
         }
         let cols = number(params, "c", 0)?;
         let rows = number(params, "r", 0)?;
+        let (cell_width, cell_height) = (u64::from(cell.width), u64::from(cell.height));
+        let (width_px, height_px) = (u64::from(width), u64::from(height));
         let (cols, rows) = match (cols, rows) {
-            (0, 0) => (u64::from(width.div_ceil(8)), u64::from(height.div_ceil(16))),
+            (0, 0) => (
+                width_px.div_ceil(cell_width),
+                height_px.div_ceil(cell_height),
+            ),
             (0, rows) => (
-                (u64::from(rows) * 2 * u64::from(width)).div_ceil(u64::from(height)),
+                (u64::from(rows) * cell_height * width_px).div_ceil(height_px * cell_width),
                 u64::from(rows),
             ),
             (cols, 0) => (
                 u64::from(cols),
-                (u64::from(cols) * u64::from(height)).div_ceil(2 * u64::from(width)),
+                (u64::from(cols) * cell_width * height_px).div_ceil(cell_height * width_px),
             ),
             (cols, rows) => (u64::from(cols), u64::from(rows)),
         };
@@ -2290,6 +2312,46 @@ mod tests {
             assert!(String::from_utf8_lossy(&result.reply).contains("EINVAL"));
             assert_eq!(store.placements, before);
         }
+    }
+
+    #[test]
+    fn automatic_dimensions_follow_the_reported_cell_pixel_size() {
+        let mut store = Store::default();
+        store.set_cell_pixels(CellPixels {
+            width: 10,
+            height: 15,
+        });
+        let pixels = STANDARD.encode(vec![0; 100 * 45 * 3]);
+        store.command(
+            format!("a=T,f=24,s=100,v=45,i=7,p=1;{pixels}").as_bytes(),
+            (0, 0),
+            false,
+        );
+        let size = |store: &Store| {
+            (
+                store.placements[0].placement.cols,
+                store.placements[0].placement.rows,
+            )
+        };
+        assert_eq!(size(&store), (10, 3));
+        store.command(b"a=p,i=7,p=1,c=0,r=1", (0, 0), false);
+        assert_eq!(size(&store), (4, 1));
+        store.command(b"a=p,i=7,p=1,c=20,r=0", (0, 0), false);
+        assert_eq!(size(&store), (20, 6));
+        let inside = store.command(b"a=p,i=7,p=1,X=9,Y=14", (0, 0), false);
+        assert!(String::from_utf8_lossy(&inside.reply).contains("OK"));
+        let outside = store.command(b"a=p,i=7,p=1,Y=15", (0, 0), false);
+        assert!(String::from_utf8_lossy(&outside.reply).contains("EINVAL"));
+    }
+
+    #[test]
+    fn a_zero_cell_pixel_report_keeps_the_fallback() {
+        let mut store = Store::default();
+        store.set_cell_pixels(CellPixels {
+            width: 0,
+            height: 20,
+        });
+        assert_eq!(store.cell_pixels(), FALLBACK_CELL_PIXELS);
     }
 
     #[test]

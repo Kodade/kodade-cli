@@ -203,6 +203,7 @@ pub fn spawn_machine(
             rows,
             compact: false,
             colors,
+            cell_pixels: None,
         };
         let mut view = crate::reconnect_view::View::default();
         let mut remote_session = profile.session.clone().unwrap_or(session);
@@ -279,6 +280,7 @@ async fn connect_machine(
             cols: viewport.cols,
             rows: viewport.rows,
             version: PROTOCOL_VERSION,
+            cell_pixels: viewport.cell_pixels,
         },
     )
     .await?;
@@ -328,6 +330,7 @@ async fn connect_machine(
         &ClientMessage::Resize {
             cols: viewport.cols,
             rows: viewport.rows,
+            cell_pixels: viewport.cell_pixels,
         },
     )
     .await?;
@@ -357,11 +360,6 @@ async fn connect_machine(
         tokio::select! {
             command = commands.recv() => {
                 let command = command.ok_or_else(|| anyhow!("endpoint command channel closed"))?;
-                if let ClientMessage::Resize { cols: next_cols, rows: next_rows } = command {
-                    viewport.apply(&command);
-                    write_endpoint(&mut writer, &ClientMessage::Resize { cols: next_cols, rows: next_rows }).await?;
-                    continue;
-                }
                 viewport.apply(&command);
                 write_endpoint(&mut writer, &command).await?;
             }
