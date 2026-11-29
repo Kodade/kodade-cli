@@ -1,9 +1,3 @@
-//! The `prefix s` settings menu: a small overlay over the live config that
-//! writes changes back to `config.toml`.
-//!
-//! Writes go through `toml_edit` so comments, formatting, and keys this menu
-//! does not know about survive the round trip.
-
 use std::{fs, path::Path};
 
 use toml_edit::{value, DocumentMut, Item, Table, TableLike, Value};
@@ -13,7 +7,6 @@ use crate::{
     overlay::{Overlay, OverlayRow, OverlayTarget},
 };
 
-/// One row of the settings menu.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Setting {
     Theme,
@@ -23,7 +16,6 @@ pub enum Setting {
     Notify,
 }
 
-/// Menu order.
 pub const SETTINGS: &[Setting] = &[
     Setting::Theme,
     Setting::Mouse,
@@ -43,7 +35,6 @@ impl Setting {
         }
     }
 
-    // Current value, shown right-aligned in the overlay.
     fn value(self, config: &Config) -> String {
         let onoff = |flag: bool| if flag { "on" } else { "off" }.to_string();
         match self {
@@ -56,7 +47,6 @@ impl Setting {
     }
 }
 
-/// Builds the settings overlay for the current config, keeping the selection.
 pub fn overlay(config: &Config, selected: usize) -> Overlay {
     let rows = SETTINGS
         .iter()
@@ -74,7 +64,6 @@ pub fn overlay(config: &Config, selected: usize) -> Overlay {
     overlay
 }
 
-/// Toggles a boolean setting or cycles to the next theme, in memory.
 pub fn toggle(config: &mut Config, setting: Setting) {
     match setting {
         Setting::Theme => {
@@ -93,8 +82,6 @@ pub fn toggle(config: &mut Config, setting: Setting) {
     }
 }
 
-/// Writes the menu-owned settings back to `path`, creating the file when
-/// missing and leaving every other key, comment, and blank line untouched.
 pub fn write(path: &Path, config: &Config) -> Result<(), String> {
     let source = fs::read_to_string(path).unwrap_or_default();
     let mut doc = source
@@ -102,8 +89,6 @@ pub fn write(path: &Path, config: &Config) -> Result<(), String> {
         .map_err(|error| format!("{}: {error}", path.display()))?;
     let root = doc.as_table_mut();
     set(root, "theme", config.theme_name().into());
-    // Keep whatever shape the file uses: a `[sidebar]` table stores `show`,
-    // otherwise a bare `sidebar = true` boolean (the 0.1 alias).
     if doc.get("sidebar").is_some_and(Item::is_table_like) {
         set(
             table_mut(&mut doc, "sidebar"),
@@ -113,8 +98,6 @@ pub fn write(path: &Path, config: &Config) -> Result<(), String> {
     } else {
         set(doc.as_table_mut(), "sidebar", config.sidebar.into());
     }
-    // Keep whatever shape the file already uses: a bare `mouse = true` stays a
-    // boolean unless copy_on_select needs the table form.
     let mouse_is_table = doc.get("mouse").is_some_and(Item::is_table_like);
     if mouse_is_table || !config.copy_on_select {
         if !mouse_is_table {
@@ -126,7 +109,6 @@ pub fn write(path: &Path, config: &Config) -> Result<(), String> {
     } else {
         set(doc.as_table_mut(), "mouse", config.mouse.into());
     }
-    // Same rule for notify: a bare boolean unless the file already uses a table.
     if doc.get("notify").is_some_and(Item::is_table_like) {
         set(
             table_mut(&mut doc, "notify"),
@@ -142,8 +124,6 @@ pub fn write(path: &Path, config: &Config) -> Result<(), String> {
     fs::write(path, doc.to_string()).map_err(|error| format!("{}: {error}", path.display()))
 }
 
-// Sets `key`, reusing the existing value's decor so surrounding comments and
-// spacing survive; a missing key is appended.
 fn set(table: &mut dyn TableLike, key: &str, new: Value) {
     if let Some(existing) = table.get_mut(key).and_then(Item::as_value_mut) {
         let decor = existing.decor().clone();
@@ -154,8 +134,6 @@ fn set(table: &mut dyn TableLike, key: &str, new: Value) {
     table.insert(key, value(new));
 }
 
-// Returns `key` as a table, creating a real `[key]` table when it is missing
-// and leaving an existing inline table alone.
 fn table_mut<'a>(doc: &'a mut DocumentMut, key: &str) -> &'a mut dyn TableLike {
     if !doc.get(key).is_some_and(Item::is_table_like) {
         doc.insert(key, Item::Table(Table::new()));
@@ -192,7 +170,6 @@ mod tests {
         assert!(!config.notify);
         toggle(&mut config, Setting::CopyOnSelect);
         assert!(!config.copy_on_select);
-        // `auto` is first in the list, so one cycle lands on kodade-dark.
         toggle(&mut config, Setting::Theme);
         assert_eq!(config.theme_name(), "kodade-dark");
     }
@@ -217,7 +194,6 @@ mod tests {
         assert!(written.contains("split_right = \"s\""));
         assert!(written.contains("mouse = false"));
         assert!(written.contains("notify = true"));
-        // Round-trips as valid TOML.
         written.parse::<DocumentMut>().expect("valid toml");
     }
 
@@ -246,7 +222,6 @@ mod tests {
         assert!(written.contains("[mouse]"));
         assert!(written.contains("copy_on_select = false"));
         assert!(written.contains("enabled = true"));
-        // notify has no extra keys, so it stays a plain boolean.
         assert!(written.contains("notify = true"));
     }
 }

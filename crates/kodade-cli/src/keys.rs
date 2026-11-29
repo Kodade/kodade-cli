@@ -1,13 +1,6 @@
-//! One key-name table shared by the TUI's key handler and `pane send-keys`.
-//!
-//! The names follow tmux (`Enter`, `Escape`, `C-c`, `M-x`, `F5`) so muscle
-//! memory carries over, and both call sites emit the same bytes for the same
-//! key — a binding and a script can drive an agent identically.
-
 use anyhow::{bail, Result};
 use crossterm::event::KeyCode;
 
-/// Named keys and the bytes a terminal sends for them. Aliases share a value.
 const NAMED: &[(&str, &[u8])] = &[
     ("Enter", b"\r"),
     ("Return", b"\r"),
@@ -47,7 +40,6 @@ const NAMED: &[(&str, &[u8])] = &[
     ("F12", b"\x1b[24~"),
 ];
 
-/// Bytes for a named key, or `None` when the name is unknown.
 pub fn named(name: &str) -> Option<&'static [u8]> {
     NAMED
         .iter()
@@ -55,7 +47,6 @@ pub fn named(name: &str) -> Option<&'static [u8]> {
         .map(|(_, bytes)| *bytes)
 }
 
-/// Bytes for a crossterm key code that is not a plain character.
 pub fn from_code(code: KeyCode) -> Option<&'static [u8]> {
     let name = match code {
         KeyCode::Enter => "Enter",
@@ -79,14 +70,10 @@ pub fn from_code(code: KeyCode) -> Option<&'static [u8]> {
     named(name)
 }
 
-/// Bytes for one `pane send-keys` argument: a key name, a `C-x` / `M-x` chord,
-/// or literal text. A token that looks like a key name (`C-…`, `M-…`, or a
-/// capitalized word) but is not one is an error rather than silently typed.
 pub fn parse(token: &str) -> Result<Vec<u8>> {
     if let Some(bytes) = named(token) {
         return Ok(bytes.to_vec());
     }
-    // `M-x` is Escape then the key, so it composes with the rest of the table.
     if let Some(rest) = token.strip_prefix("M-") {
         let mut bytes = vec![0x1b];
         bytes.extend(parse(rest)?);
@@ -96,7 +83,6 @@ pub fn parse(token: &str) -> Result<Vec<u8>> {
         let mut chars = rest.chars();
         if let (Some(c), None) = (chars.next(), chars.next()) {
             let upper = c.to_ascii_uppercase() as u8;
-            // `@`..`_` covers ctrl-space through ctrl-underscore, letters included.
             if c.is_ascii() && (b'@'..=b'_').contains(&upper) {
                 return Ok(vec![upper - 64]);
             }
@@ -109,8 +95,6 @@ pub fn parse(token: &str) -> Result<Vec<u8>> {
     Ok(token.as_bytes().to_vec())
 }
 
-/// A single capitalized word — the shape every name in the table has. Text with
-/// spaces or lowercase starts is treated as literal input.
 fn looks_like_key_name(token: &str) -> bool {
     let mut chars = token.chars();
     match chars.next() {
@@ -120,7 +104,6 @@ fn looks_like_key_name(token: &str) -> bool {
     token.len() > 1 && chars.all(|c| c.is_ascii_alphanumeric())
 }
 
-/// Every `send-keys` argument in order, concatenated into one write.
 pub fn parse_all(tokens: &[String]) -> Result<Vec<u8>> {
     let mut bytes = Vec::new();
     for token in tokens {
@@ -129,7 +112,6 @@ pub fn parse_all(tokens: &[String]) -> Result<Vec<u8>> {
     Ok(bytes)
 }
 
-/// `--literal`: every argument as-is, joined by spaces like the shell wrote it.
 pub fn literal(tokens: &[String]) -> Vec<u8> {
     tokens.join(" ").into_bytes()
 }
@@ -159,11 +141,9 @@ mod tests {
     fn literal_text_passes_through_but_bad_key_names_error() {
         assert_eq!(parse("npm test").unwrap(), b"npm test");
         assert_eq!(parse("y").unwrap(), b"y");
-        // Looks like a key name, is not one: better to fail than to type it.
         assert!(parse("Entr").is_err());
         assert!(parse("C-ctrl").is_err());
         assert!(parse("M-Nope").is_err());
-        // The escape hatch for capitalized text.
         assert_eq!(literal(&["Hello".into(), "world".into()]), b"Hello world");
     }
 
@@ -177,7 +157,6 @@ mod tests {
 
     #[test]
     fn key_codes_and_names_agree() {
-        // The TUI and `send-keys` must produce identical bytes for a key.
         assert_eq!(
             from_code(KeyCode::PageUp).unwrap(),
             parse("PageUp").unwrap()

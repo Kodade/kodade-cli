@@ -1,5 +1,3 @@
-//! Client-side attention inbox built from daemon notifications.
-
 use crate::overlay::{Overlay, OverlayRow, OverlayTarget};
 use kodade_cli_proto::{AgentStateKind, LayoutSnapshot, Notification, PaneId};
 
@@ -45,8 +43,6 @@ impl Attention {
             .map(|notice| notice.pane)
     }
 
-    /// Rebuild rows from the live snapshot without stealing the user's place
-    /// in an inbox that may update many times per second.
     pub fn refresh(&mut self, notifications: &[Notification], layout: &LayoutSnapshot) {
         let selected = self.current_pane();
         *self = Self::new(notifications, layout);

@@ -1,21 +1,10 @@
-//! Mouse text selection, link detection, and mouse passthrough encoding (#12).
-//!
-//! Everything here is pure: `App` owns the live `Selection` and feeds it mouse
-//! coordinates that are already pane-relative (border subtracted), `render`
-//! asks `contains` which cells to paint with `theme.selection`.
-//!
-//! Coordinates are `(row, col)` in the pane's own grid, char-indexed against
-//! `Screen::contents` the same way keyboard copy mode is (`mode::selected_text`).
-
 use crossterm::event::{MouseButton, MouseEventKind};
 use kodade_cli_proto::{PaneId, Screen};
 
-/// Characters that make up a "word" for double-click and link extraction.
 fn is_word(c: char) -> bool {
     c.is_alphanumeric() || matches!(c, '_' | '.' | '/' | '~' | '-')
 }
 
-/// What a drag selects: a character range, whole words, or whole lines.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SelectionMode {
     Char,
@@ -23,23 +12,16 @@ pub enum SelectionMode {
     Line,
 }
 
-/// A live mouse selection in one pane.
-///
-/// `anchor` is where the press landed and `head` follows the pointer; either
-/// may come first. `range` caches the mode-expanded, ordered bounds so the
-/// renderer can hit-test a cell without re-scanning the screen.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Selection {
     pub pane: PaneId,
     pub anchor: (usize, usize),
     pub head: (usize, usize),
     pub mode: SelectionMode,
-    /// Ordered `(start, end)`, end exclusive, after word/line expansion.
     range: ((usize, usize), (usize, usize)),
 }
 
 impl Selection {
-    /// Starts a selection at one cell.
     pub fn new(pane: PaneId, at: (usize, usize), mode: SelectionMode, screen: &Screen) -> Self {
         let mut selection = Self {
             pane,
@@ -52,13 +34,11 @@ impl Selection {
         selection
     }
 
-    /// Moves the drag end and re-expands the range.
     pub fn set_head(&mut self, at: (usize, usize), screen: &Screen) {
         self.head = at;
         self.resolve(screen);
     }
 
-    /// Ordered anchor/head, before mode expansion.
     pub fn normalize(&self) -> ((usize, usize), (usize, usize)) {
         if self.anchor <= self.head {
             (self.anchor, self.head)
@@ -67,19 +47,15 @@ impl Selection {
         }
     }
 
-    /// True when the user pressed and released on the same cell without
-    /// dragging — that is a plain click, not a selection.
     pub fn is_click(&self) -> bool {
         self.mode == SelectionMode::Char && self.anchor == self.head
     }
 
-    /// Whether a pane cell falls inside the selection (for highlighting).
     pub fn contains(&self, row: usize, col: usize) -> bool {
         let (start, end) = self.range;
         (row, col) >= start && (row, col) < end
     }
 
-    /// The selected text, joined with newlines like `mode::selected_text`.
     pub fn text(&self, screen: &Screen) -> String {
         let lines = crate::mode::grid(&screen.contents);
         let ((start_row, start_col), (end_row, end_col)) = self.range;
@@ -103,8 +79,6 @@ impl Selection {
             .join("\n")
     }
 
-    // Recomputes the cached range: order the ends, then widen by mode. The end
-    // column is exclusive, so char mode includes the cell under the pointer.
     fn resolve(&mut self, screen: &Screen) {
         let lines = crate::mode::grid(&screen.contents);
         let line_len = |row: usize| lines.get(row).map_or(0, |line| line.chars().count());
@@ -123,7 +97,6 @@ impl Selection {
     }
 }
 
-/// First column of the word containing `col`, or `col` when it is not a word cell.
 fn word_start(line: Option<&&str>, col: usize) -> usize {
     let Some(chars) = line.map(|line| line.chars().collect::<Vec<_>>()) else {
         return col;
@@ -138,7 +111,6 @@ fn word_start(line: Option<&&str>, col: usize) -> usize {
     start
 }
 
-/// One past the last column of the word containing `col`.
 fn word_end(line: Option<&&str>, col: usize) -> usize {
     let Some(chars) = line.map(|line| line.chars().collect::<Vec<_>>()) else {
         return col + 1;
@@ -153,14 +125,10 @@ fn word_end(line: Option<&&str>, col: usize) -> usize {
     end
 }
 
-/// Extracts the `http(s)://` token around a cell: widen to whitespace on both
-/// sides, then trim the brackets and punctuation people wrap URLs in.
 pub fn link_at(screen: &Screen, row: usize, col: usize) -> Option<String> {
     osc8_link_at(screen, row, col).or_else(|| textual_link_at(screen, row, col))
 }
 
-/// The exact URI that an OSC 8 producer assigned to this cell. This takes
-/// precedence over visible text: labels commonly contain no URL at all.
 fn osc8_link_at(screen: &Screen, row: usize, col: usize) -> Option<String> {
     screen
         .links
@@ -196,12 +164,6 @@ fn textual_link_at(screen: &Screen, row: usize, col: usize) -> Option<String> {
     (token.starts_with("http://") || token.starts_with("https://")).then_some(token)
 }
 
-/// Encodes a mouse event as SGR (1006) bytes for a pane app that turned mouse
-/// reporting on. `col`/`row` are pane-relative and zero-based here; SGR is
-/// one-based, so both get a `+1`.
-///
-/// Button numbers: 0 left, 1 middle, 2 right, +32 while dragging, 64/65 wheel.
-/// Modifier bits: 4 shift, 8 alt, 16 ctrl.
 pub fn sgr_mouse(
     kind: MouseEventKind,
     modifiers: crossterm::event::KeyModifiers,
@@ -273,14 +235,11 @@ mod tests {
     #[test]
     fn word_selection_expands_both_ends() {
         let screen = screen("run ./build.sh now");
-        // Double-click in the middle of `./build.sh` grabs the whole token.
         let selection = Selection::new(PaneId(1), (0, 7), SelectionMode::Word, &screen);
         assert_eq!(selection.text(&screen), "./build.sh");
-        // Dragging on to the next word keeps whole words at both ends.
         let mut dragged = selection.clone();
         dragged.set_head((0, 16), &screen);
         assert_eq!(dragged.text(&screen), "./build.sh now");
-        // A click on whitespace selects just that cell.
         let space = Selection::new(PaneId(1), (0, 3), SelectionMode::Word, &screen);
         assert_eq!(space.text(&screen), " ");
     }
