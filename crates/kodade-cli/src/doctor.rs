@@ -1,5 +1,3 @@
-//! Read-only diagnostics for first use and existing sessions.
-
 use std::{
     path::{Path, PathBuf},
     time::Duration,
@@ -147,7 +145,6 @@ fn tool_check(label: &str, command: &str, required: bool) -> Check {
     }
 }
 
-/// Check PATH without running an executable or interpreting shell syntax.
 fn executable(command: &str) -> Option<PathBuf> {
     let candidates = if command.contains(std::path::MAIN_SEPARATOR) {
         vec![PathBuf::from(command)]

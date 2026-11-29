@@ -1,5 +1,3 @@
-//! An attached local transport, including explicit live-upgrade reconnects.
-
 use anyhow::{anyhow, Context, Result};
 use kodade_cli_proto::{decode, encode, ClientMessage, Event, ServerMessage, PROTOCOL_VERSION};
 use std::{collections::VecDeque, path::PathBuf, time::Duration};
@@ -70,16 +68,12 @@ pub fn spawn(
                         let update = match message {
                             ServerMessage::Upgrading => {
                                 updates.send(Update::EndpointFailed { reason: "daemon upgrading; reconnecting".into() }).await?;
-                                // Requests queued against the retired connection must never be
-                                // replayed into a newly selected pane. Retain viewport state.
                                 while let Ok(message) = commands.try_recv() {
                                     viewport.apply(&message);
                                 }
                                 let (replacement, session, restored) = reconnect(&socket, &viewport, &view).await?;
                                 pending = restored;
                                 connection = replacement;
-                                // The UI may have queued input before it processed the offline
-                                // notice. Discard it after reconnect too, retaining viewport state.
                                 while let Ok(message) = commands.try_recv() {
                                     viewport.apply(&message);
                                 }
@@ -154,8 +148,6 @@ async fn reconnect(
                         break Some(session)
                     }
                     ServerMessage::Upgrading => break None,
-                    // A subsequent upgrade can pause dispatch before Hello is
-                    // processed. Only its explicit commit notice permits reconnect.
                     ServerMessage::Error { message } if message == "daemon upgrade in progress" => {
                         continue
                     }
@@ -181,21 +173,16 @@ async fn reconnect(
             ];
             restore.extend(view.restore());
             restore.push(ClientMessage::Subscribe);
-            // This ordered reply acknowledges every preceding restore command.
             restore.push(ClientMessage::Query(kodade_cli_proto::QueryKind::Version));
             let mut bytes = Vec::new();
             for message in restore {
                 bytes.extend(encode(&message)?);
             }
             let written = writer.write_all(&bytes).await;
-            // Even if a retiring peer closed its write side, consume its queued
-            // lifecycle notice. An arbitrary EOF or write error is never a retry.
             if let Some(pending) = read_restored_view(&mut lines).await? {
                 written?;
                 return Ok((Connection { lines, writer }, session, pending));
             }
-            // Another committed upgrade interrupted restoration. Keep the original
-            // acknowledged view and the original overall deadline; replay no input.
         }
     })
     .await
@@ -222,8 +209,6 @@ async fn read_restored_view(
             }
             ServerMessage::Layout(snapshot) => layout = Some(snapshot),
             ServerMessage::Error { message } if message == "daemon upgrade in progress" => {
-                // Version replies still work while dispatch is paused, so they
-                // cannot acknowledge commands rejected during that pause.
                 paused = true;
             }
             ServerMessage::Error { message } => return Err(anyhow!(message)),
@@ -280,7 +265,6 @@ mod tests {
                 .unwrap()
                 .as_nanos()
         ));
-        // Use /tmp on macOS too, where the default temporary directory is long.
         let path = PathBuf::from("/tmp").join(path.file_name().unwrap());
         let listener = tokio::net::UnixListener::bind(&path).unwrap();
         let server = tokio::spawn(async move {
@@ -307,8 +291,6 @@ mod tests {
                         }
                         ClientMessage::FocusPaneId { id } => focused = id.0,
                         ClientMessage::Query(kodade_cli_proto::QueryKind::Version) => {
-                            // Both panes can be visible even in snapshots with the wrong focus.
-                            // Only this ordered reply proves all restoration commands ran.
                             writer
                                 .write_all(
                                     &encode(&ServerMessage::Version {
@@ -430,8 +412,6 @@ mod tests {
                         ServerMessage::Error {
                             message: "daemon upgrade in progress".into(),
                         },
-                        // A read-only probe can succeed although every restore
-                        // mutation was rejected. It must not publish this view.
                         ServerMessage::Version {
                             version: PROTOCOL_VERSION,
                         },

@@ -1,7 +1,3 @@
-//! Independent client-side endpoint state for local and saved SSH machines.
-//! Workers own transports; this model is deliberately transport-free so a bad
-//! machine cannot block rendering, input, or reconnect scheduling elsewhere.
-
 use anyhow::{anyhow, Context, Result};
 use kodade_cli_proto::{decode, encode, ClientMessage, ServerMessage, PROTOCOL_VERSION};
 use std::{
@@ -67,7 +63,6 @@ pub struct UpdatePacket {
     pub update: app::Update,
 }
 
-/// Tags every worker message, including queued messages after profile edits.
 #[derive(Clone)]
 pub struct Updates {
     endpoint: EndpointId,
@@ -87,8 +82,6 @@ impl Updates {
     }
 }
 
-/// Bounded input fan-out.  The UI never writes to a socket directly: a worker
-/// owns each socket and dropping/failing one worker only affects that endpoint.
 #[derive(Debug)]
 pub struct Router {
     selected: EndpointId,
@@ -118,8 +111,6 @@ impl Router {
         self.senders.insert(id, sender);
     }
 
-    /// Dropping the sender tells an idle or reconnecting worker to exit; queued
-    /// input is discarded so disabling a machine cannot replay stale keystrokes.
     pub fn unregister(&mut self, id: &EndpointId) {
         self.senders.remove(id);
         self.generations.remove(id);
@@ -168,8 +159,6 @@ impl Router {
         self.send_to(&self.selected, message)
     }
 
-    /// Theme colors describe this TUI, so every endpoint must retain them for
-    /// its next reconnect whether it is currently selected or not.
     pub fn broadcast(&self, message: ClientMessage) {
         for sender in self.senders.values() {
             let _ = sender.try_send(message.clone());
@@ -188,8 +177,6 @@ impl Router {
             .try_send(message)
         {
             Ok(()) => Ok(()),
-            // Input is deliberately lossy at this boundary. It is safer to
-            // show endpoint state than replay a key into a later SSH session.
             Err(mpsc::error::TrySendError::Full(_) | mpsc::error::TrySendError::Closed(_)) => {
                 *self.notice.borrow_mut() =
                     Some("input not sent · machine connection is busy".into());
@@ -199,8 +186,6 @@ impl Router {
     }
 }
 
-/// Start a saved-machine worker. It reconnects independently with a bounded
-/// SSH setup and never holds the terminal/event-loop task hostage.
 pub fn spawn_machine(
     profile: MachineProfile,
     session: String,
@@ -277,8 +262,6 @@ async fn connect_machine(
         }
         command = commands.recv() => match command {
             None => return Err(anyhow!("endpoint command channel closed")),
-            // The router only admits input for online endpoints. If a stale
-            // message races setup, discard it rather than replaying it later.
             Some(message) => {
                 viewport.apply(&message);
                 return Err(anyhow!("endpoint input discarded during setup"));
@@ -337,8 +320,6 @@ async fn connect_machine(
     for message in view.restore() {
         write_endpoint(&mut writer, &message).await?;
     }
-    // A reconnect never replays pending input, including keys queued before
-    // the renderer received the disconnect event.
     while let Ok(message) = commands.try_recv() {
         viewport.apply(&message);
     }
@@ -460,8 +441,6 @@ impl Manager {
             .collect()
     }
 
-    /// Reconcile profile metadata without throwing away live snapshots or an
-    /// endpoint's current online/offline state.
     pub fn reconcile(&mut self, profiles: &[MachineProfile], _now: Instant) {
         self.endpoints.retain(|id, _| {
             matches!(id, EndpointId::Local)

@@ -13,7 +13,6 @@ use std::{
 struct Tui(Child);
 impl Drop for Tui {
     fn drop(&mut self) {
-        // `script` owns a child TUI; clean the fixture's entire process group.
         unsafe {
             libc::kill(-(self.0.id() as i32), libc::SIGKILL);
         }
@@ -118,8 +117,6 @@ impl Harness {
             &self.state,
             &self.fake_bin,
         );
-        // `script` supplies the controlling PTY that crossterm requires; a
-        // pipe would make the TUI reject raw mode before it can receive copies.
         let line = format!("stty cols 100 rows 30; exec {BIN} -s {}", self.session);
         if cfg!(target_os = "macos") {
             command.args(["-q", "/dev/null", "/bin/sh", "-c", &line]);
@@ -242,8 +239,6 @@ fn host_tui_uses_native_clipboard_then_emits_osc52_on_backend_timeout() {
         "Ködade 日本語 🚀"
     );
 
-    // A stalled host backend must not freeze the terminal forever. The TUI
-    // falls back to OSC 52 on its own controlling PTY after the two-second cap.
     let started = harness.root.join("backend-started");
     harness.backend(&format!("echo ready > {}; sleep 10", started.display()));
     let fallback = harness

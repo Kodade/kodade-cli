@@ -1,5 +1,3 @@
-//! Session selection and bounded local daemon startup.
-
 use std::{
     fs::OpenOptions,
     path::{Path, PathBuf},
@@ -12,7 +10,6 @@ use tokio::{net::UnixStream, time::Instant};
 
 const START_TIMEOUT: Duration = Duration::from_secs(10);
 
-/// Only a plain local launch chooses a workspace from its calling directory.
 pub fn uses_launch_directory(
     cli: &crate::cli::Cli,
     explicit_session: bool,
@@ -25,7 +22,6 @@ pub fn uses_launch_directory(
         && cli.socket.is_none()
 }
 
-/// Inherited pane context applies only when no explicit endpoint was selected.
 pub fn inherited_context(
     cli: &mut crate::cli::Cli,
     explicit_session: bool,
@@ -47,7 +43,6 @@ pub fn daemon_log(socket: &Path) -> PathBuf {
     socket.with_extension("log")
 }
 
-/// Connect to an existing daemon, optionally starting one on this local path.
 pub async fn connect(socket: &Path, session: &str, autostart: bool) -> Result<UnixStream> {
     let mut command = Command::new(std::env::current_exe().context("locate Ködade binary")?);
     command.args(["daemon", session]);
@@ -99,7 +94,6 @@ async fn connect_with_command(
         .context("start Ködade daemon")?;
     let deadline = Instant::now() + timeout;
     loop {
-        // Concurrent starters may race; connecting to the winner is success.
         if let Ok(stream) = UnixStream::connect(socket).await {
             return Ok(stream);
         }

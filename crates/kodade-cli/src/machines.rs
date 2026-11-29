@@ -1,6 +1,3 @@
-//! Saved SSH machine profiles. The catalog is local client state only: OpenSSH
-//! remains responsible for credentials, host keys, and connection multiplexing.
-
 use std::{
     fs,
     path::PathBuf,

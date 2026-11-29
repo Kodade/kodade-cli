@@ -1,5 +1,3 @@
-//! Own terminal modes for exactly the lifetime of an attached UI.
-
 use std::io::Write;
 use std::sync::{
     atomic::{AtomicBool, Ordering},
@@ -33,8 +31,6 @@ pub fn begin_synchronized_output(mut writer: impl Write) -> std::io::Result<()> 
 
 pub fn end_synchronized_output(mut writer: impl Write) -> std::io::Result<()> {
     writer.write_all(SYNC_END)?;
-    // Present this frame now; buffering END until the next BEGIN can leave
-    // terminals such as Foot waiting indefinitely to display any content.
     writer.flush()
 }
 
@@ -51,7 +47,6 @@ impl TerminalModes {
         });
         enable_raw_mode()?;
         ACTIVE.store(true, Ordering::Release);
-        // Establish ownership before any further fallible setup.
         let modes = Self;
         let mut stdout = std::io::stdout();
         execute!(stdout, EnterAlternateScreen, EnableBracketedPaste)?;
@@ -63,8 +58,6 @@ impl TerminalModes {
                     KeyboardEnhancementFlags::DISAMBIGUATE_ESCAPE_CODES
                         | KeyboardEnhancementFlags::REPORT_EVENT_TYPES
                         | KeyboardEnhancementFlags::REPORT_ALL_KEYS_AS_ESCAPE_CODES
-                        // Without alternate keys, Shift+A arrives as the base
-                        // key `a` + SHIFT and typed text loses its shift.
                         | KeyboardEnhancementFlags::REPORT_ALTERNATE_KEYS,
                 ),
             )?;
@@ -88,9 +81,6 @@ fn restore() {
     }
     let _ = disable_raw_mode();
     let mut stdout = std::io::stdout();
-    // Try every operation even if a disconnected output fails an earlier one.
-    // A failed frame or a detached client must never leave a host terminal
-    // waiting for a synchronized-output terminator.
     let _ = end_synchronized_output(&mut stdout);
     if KEYBOARD_ENHANCED.swap(false, Ordering::AcqRel) {
         let _ = execute!(stdout, PopKeyboardEnhancementFlags);
@@ -118,12 +108,9 @@ mod tests {
         let mut writer = std::io::BufWriter::new(Vec::new());
         begin_synchronized_output(&mut writer).unwrap();
         writer.write_all(b"frame").unwrap();
-        // Ratatui flushes its draw before we append the frame terminator.
         writer.flush().unwrap();
         end_synchronized_output(&mut writer).unwrap();
         assert_eq!(writer.get_ref(), b"\x1b[?2026hframe\x1b[?2026l");
-        // Merely writing END is insufficient: it must leave the buffer while
-        // no subsequent BEGIN/draw exists to flush it accidentally.
         assert!(writer.buffer().is_empty());
         begin_synchronized_output(&mut writer).unwrap();
         writer.write_all(b"next frame").unwrap();

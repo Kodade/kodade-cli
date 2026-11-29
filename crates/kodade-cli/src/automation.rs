@@ -1,8 +1,3 @@
-//! Script-safe agent control built on the existing pane protocol.
-//!
-//! The module deliberately keeps targeting and prompt lifecycle rules at one
-//! seam: callers never need to race a focus change just to address a pane.
-
 use std::{
     path::Path,
     time::{Duration, Instant},
@@ -14,12 +9,8 @@ use kodade_cli_proto::{AgentStateKind, ClientMessage, PaneId, PaneSnapshot};
 use crate::{commands, keys, paste};
 
 const POLL: Duration = Duration::from_millis(250);
-/// One prompt is written under one PTY writer lock, preventing concurrent
-/// scripts from mixing bracketed-paste frames. Larger input should use files.
 const MAX_PROMPT_BYTES: usize = 64 * 1024;
 
-/// Starts a command in a new pane. This is intentionally the only start path:
-/// automation must never mistake a busy interactive shell for an idle agent.
 pub async fn start(
     socket: &Path,
     workspace: Option<kodade_cli_proto::WorkspaceId>,
@@ -51,8 +42,6 @@ pub async fn start(
     )
 }
 
-/// Resolves a named target and rejects shells and unknown processes before an
-/// automation action can write to them.
 pub async fn agent_target(socket: &Path, target: &str) -> Result<PaneSnapshot> {
     let pane = commands::resolve_agent_target(socket, target).await?;
     if pane.agent.is_none() {
@@ -94,24 +83,18 @@ pub async fn focus(socket: &Path, target: &str) -> Result<PaneSnapshot> {
     Ok(pane)
 }
 
-/// Prompt outcome after optional state-aware settling.
 pub enum PromptOutcome {
     Sent(PaneSnapshot),
     Settled(PaneSnapshot),
     TimedOut,
 }
 
-/// Identity captured before a prompt; the daemon rechecks it for every write
-/// and the waiter refuses a pane that changes identity afterward.
 struct AgentGuard<'a> {
     pane: PaneId,
     agent: &'a str,
     generation: u64,
 }
 
-/// Sends sanitized text as a paste and then an explicit Enter. `--wait` and
-/// `--until` observe fresh output or a transition to working before accepting
-/// a settled state, so a stale idle/done state cannot satisfy a new prompt.
 pub async fn prompt(
     socket: &Path,
     target: &str,
@@ -148,8 +131,6 @@ pub async fn prompt(
         .clone()
         .expect("agent_target guarantees an agent");
     let mut submission = paste::wrap(&clean, pane.screen.bracketed_paste);
-    // Bracketed paste inserts text without submitting it. Sending Enter in the
-    // same guarded write makes the whole prompt one ordered PTY submission.
     submission.push(b'\r');
     if submission.len() > MAX_PROMPT_BYTES {
         bail!(
@@ -256,8 +237,6 @@ async fn wait_for_settle(
 ) -> Result<PromptOutcome> {
     let mut fresh = baseline_state == AgentStateKind::Working;
     loop {
-        // A removed/replaced pane makes this query fail. Surface that error to
-        // the script rather than accidentally resolving the name a second time.
         let query = async {
             commands::pane_snapshot(
                 commands::request(
@@ -311,8 +290,6 @@ async fn wait_for_settle(
 }
 
 fn has_fresh_activity(snapshot: &PaneSnapshot, _baseline_screen: &str) -> bool {
-    // A repaint or echoed prompt is not enough: waiters only proceed after the
-    // daemon has observed the agent working or asking for attention.
     matches!(
         snapshot.state,
         AgentStateKind::Working | AgentStateKind::Blocked

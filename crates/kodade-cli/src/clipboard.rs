@@ -1,5 +1,3 @@
-//! Bounded clipboard writes owned by the attached client.
-
 use anyhow::{Context, Result};
 use std::{process::Stdio, time::Duration};
 use tokio::io::AsyncWriteExt;
@@ -28,7 +26,6 @@ pub struct Clipboard {
     worker: Option<tokio::task::JoinHandle<()>>,
 }
 impl Clipboard {
-    /// Keep one active write and the newest queued request, without blocking rendering.
     pub fn request(&mut self, text: String, remote: bool, notify: bool) {
         if self.pending.is_none() {
             let (send, mut pending) = tokio::sync::watch::channel::<Option<Request>>(None);
@@ -110,9 +107,6 @@ async fn native_copy(text: &str) -> Result<()> {
 
 fn native_payload(text: &str) -> Vec<u8> {
     if cfg!(windows) {
-        // clip.exe consumes redirected input through the active console code
-        // page. Its documented pipe interface therefore cannot promise that
-        // UTF-8 survives unchanged. A BOM makes the UTF-16LE stream explicit.
         let mut bytes = vec![0xff, 0xfe];
         bytes.extend(text.encode_utf16().flat_map(u16::to_le_bytes));
         bytes
@@ -132,10 +126,6 @@ async fn run_native(program: &str, args: &[&str], bytes: &[u8], timeout: Duratio
     #[cfg(unix)]
     {
         use std::os::unix::process::CommandExt;
-        // A backend is allowed to fork. Give it its own group so a timeout
-        // terminates the whole backend tree instead of orphaning a writer.
-        // SAFETY: the pre_exec closure only calls setpgid, which is async-signal-safe, and
-        // touches no locks, allocation or captured state after fork.
         unsafe {
             command.as_std_mut().pre_exec(|| {
                 if libc::setpgid(0, 0) == -1 {
@@ -170,9 +160,6 @@ async fn run_native(program: &str, args: &[&str], bytes: &[u8], timeout: Duratio
         Err(_) => {
             #[cfg(unix)]
             if let Some(pid) = child.id() {
-                // The child became its process-group leader in pre_exec.
-                // SAFETY: scalar arguments; the group was created by setpgid in pre_exec and
-                // the child timed out without being awaited to completion.
                 unsafe { libc::kill(-(pid as i32), libc::SIGKILL) };
             }
             let _ = child.start_kill();
@@ -188,8 +175,6 @@ struct BackendGroup(Option<u32>);
 impl Drop for BackendGroup {
     fn drop(&mut self) {
         if let Some(pid) = self.0 {
-            // SAFETY: scalar arguments; the group was created by setpgid in pre_exec and the
-            // guard is disarmed after a successful wait.
             unsafe {
                 libc::kill(-(pid as i32), libc::SIGKILL);
             }
@@ -212,8 +197,6 @@ mod tests {
     #[test]
     fn remote_copy_never_selects_a_native_program() {
         assert!(!use_native(true));
-        // The process environment is deliberately not mutated here: the
-        // remote endpoint decision is deterministic and SSH is checked above.
     }
 
     #[cfg(unix)]

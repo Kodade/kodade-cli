@@ -1,5 +1,3 @@
-//! The bundled guide is available before config, inherited context or transport.
-
 use std::io::{self, Write};
 
 pub fn print() -> anyhow::Result<()> {
