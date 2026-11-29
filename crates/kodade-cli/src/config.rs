@@ -322,11 +322,6 @@ impl Action {
             Self::NextTab => ClientMessage::NextTab,
             Self::PrevTab => ClientMessage::PrevTab,
             Self::Zoom => ClientMessage::ZoomPane,
-            Self::NewWorkspace => ClientMessage::NewWorkspace {
-                name: "workspace".into(),
-                root: None,
-                env: HashMap::new(),
-            },
             Self::FocusUp => ClientMessage::FocusPane {
                 direction: Direction::Up,
             },
@@ -376,7 +371,7 @@ impl Action {
             Self::PrevPane => ClientMessage::FocusPaneCycle { forward: false },
             Self::BreakPane => ClientMessage::BreakPane,
             Self::LayoutEven => ClientMessage::EqualizeLayout,
-            Self::Detach | Self::Rename | Self::SidebarToggle => return None,
+            Self::NewWorkspace | Self::Detach | Self::Rename | Self::SidebarToggle => return None,
             Self::Navigate
             | Self::CopyMode
             | Self::ScrollUp
@@ -1168,7 +1163,6 @@ pub fn render_chord(key: KeyEvent) -> String {
 
 #[derive(Debug, Clone, Deserialize)]
 struct ThemeFile {
-    name: String,
     accent: String,
     border: String,
     text: String,
@@ -1180,7 +1174,6 @@ struct ThemeFile {
     tabbar_bg: String,
     status_bg: String,
     bg: Option<String>,
-    surface: Option<String>,
     selection: Option<String>,
     cursor: Option<String>,
     menu_bg: Option<String>,
@@ -1213,8 +1206,6 @@ struct AnsiFile {
 
 #[derive(Debug, Clone)]
 pub struct Theme {
-    #[allow(dead_code, reason = "kept for diagnostics and future theme listings")]
-    pub name: String,
     pub accent: Color,
     pub border: Color,
     pub text: Color,
@@ -1226,11 +1217,6 @@ pub struct Theme {
     pub tabbar_bg: Color,
     pub status_bg: Color,
     pub bg: Color,
-    #[allow(
-        dead_code,
-        reason = "parsed with the theme; the renderer does not read it yet"
-    )]
-    pub surface: Color,
     pub selection: Color,
     pub cursor: Color,
     pub menu_bg: Color,
@@ -1283,7 +1269,6 @@ impl Theme {
             }
         };
         Ok(Self {
-            name: raw.name,
             accent,
             border,
             text,
@@ -1295,7 +1280,6 @@ impl Theme {
             tabbar_bg,
             status_bg,
             bg: opt(&raw.bg, tabbar_bg)?,
-            surface: opt(&raw.surface, status_bg)?,
             selection: opt(&raw.selection, border)?,
             cursor: opt(&raw.cursor, accent)?,
             menu_bg: opt(&raw.menu_bg, status_bg)?,
@@ -1478,7 +1462,7 @@ mod tests {
     fn parses_hex_colors_and_theme_toml() {
         assert_eq!(parse_hex_color("#7aa2f7"), Ok(Color::Rgb(122, 162, 247)));
         assert!(parse_hex_color("#xyz").is_err());
-        assert_eq!(Theme::kodade_dark().name, "kodade-dark");
+        assert_eq!(Theme::kodade_dark().accent, Color::Rgb(0xE7, 0xA3, 0x3B));
     }
 
     #[test]
@@ -1486,7 +1470,6 @@ mod tests {
         let theme = Theme::kodade_dark();
         assert_eq!(theme.accent, Color::Rgb(0xE7, 0xA3, 0x3B));
         assert_eq!(theme.bg, Color::Rgb(0x18, 0x18, 0x18));
-        assert_eq!(theme.surface, Color::Rgb(0x11, 0x11, 0x11));
         assert_eq!(theme.text, Color::Rgb(0xE8, 0xE8, 0xE8));
         assert_eq!(theme.dim, Color::Rgb(0xA3, 0xA3, 0xA3));
         assert_eq!(theme.cursor, Color::Rgb(0xe2, 0xb8, 0x6e));
@@ -1519,7 +1502,6 @@ status_bg = \"#0d0e0f\"
 ";
         let theme = Theme::parse(source).expect("legacy theme loads");
         assert_eq!(theme.bg, theme.tabbar_bg);
-        assert_eq!(theme.surface, theme.status_bg);
         assert_eq!(theme.selection, theme.border);
         assert_eq!(theme.cursor, theme.accent);
         assert_eq!(theme.menu_bg, theme.status_bg);
@@ -1561,21 +1543,28 @@ red = \"#abcdef\"
             ..FileConfig::default()
         });
         assert_eq!(dark.theme, ThemeChoice::Dark);
-        assert_eq!(dark.resolve_theme().name, "kodade-dark");
+        assert_eq!(dark.resolve_theme().accent, Theme::kodade_dark().accent);
+        assert_eq!(dark.resolve_theme().bg, Theme::kodade_dark().bg);
         let light = Config::from_file(FileConfig {
             theme: Some("light".into()),
             ..FileConfig::default()
         });
-        assert_eq!(light.resolve_theme().name, "kodade-light");
-        assert_eq!(builtin_theme("kodade-light").unwrap().name, "kodade-light");
-        assert_eq!(builtin_theme("tokyo-night").unwrap().name, "tokyo-night");
+        assert_eq!(light.resolve_theme().bg, Theme::kodade_light().bg);
+        assert_eq!(
+            builtin_theme("kodade-light").unwrap().bg,
+            Theme::kodade_light().bg
+        );
+        assert_eq!(
+            builtin_theme("tokyo-night").unwrap().bg,
+            Theme::tokyo_night().bg
+        );
         assert!(builtin_theme("no-such-theme").is_none());
         let tokyo = Config::from_file(FileConfig {
             theme: Some("tokyo-night".into()),
             ..FileConfig::default()
         });
         assert_eq!(tokyo.theme, ThemeChoice::Named);
-        assert_eq!(tokyo.resolve_theme().name, "tokyo-night");
+        assert_eq!(tokyo.resolve_theme().bg, Theme::tokyo_night().bg);
     }
 
     #[test]
@@ -1859,6 +1848,30 @@ command = "false"
         );
         assert!(Action::CloseTab.message().is_none());
         assert!(Action::ResizeMode.message().is_none());
+    }
+
+    #[test]
+    fn prompt_driven_new_workspace_sends_no_direct_message() {
+        assert!(Action::NewWorkspace.message().is_none());
+    }
+
+    #[test]
+    fn theme_files_with_or_without_name_and_surface_keys_still_load() {
+        let body = "\
+accent = \"#112233\"
+border = \"#445566\"
+text = \"#778899\"
+dim = \"#010203\"
+blocked = \"#111111\"
+working = \"#222222\"
+done = \"#333333\"
+idle = \"#444444\"
+tabbar_bg = \"#0a0b0c\"
+status_bg = \"#0d0e0f\"
+";
+        assert!(Theme::parse(body).is_ok());
+        let legacy = format!("name = \"legacy\"\nsurface = \"#101010\"\n{body}");
+        assert!(Theme::parse(&legacy).is_ok());
     }
 
     #[test]

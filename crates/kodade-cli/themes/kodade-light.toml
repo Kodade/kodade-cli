@@ -1,4 +1,3 @@
-name = "kodade-light"
 accent = "#9D5729"
 border = "#ddd9cf"
 text = "#3f3b34"
@@ -11,7 +10,6 @@ tabbar_bg = "#f2f0ea"
 status_bg = "#f2f0ea"
 
 bg = "#faf9f5"
-surface = "#f2f0ea"
 selection = "#e6e2d8"
 cursor = "#9D5729"
 menu_bg = "#f2f0ea"
