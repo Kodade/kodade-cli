@@ -1,5 +1,4 @@
 #!/usr/bin/env python3
-"""Run tests with a bounded wait and macOS stacks if a PTY test stops progressing."""
 import os
 import subprocess
 import sys

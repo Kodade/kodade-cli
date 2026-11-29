@@ -1,5 +1,4 @@
 #!/usr/bin/env python3
-"""Prove a live TUI reports its active theme to terminal color queries."""
 import errno
 import fcntl
 import json
@@ -108,15 +107,11 @@ finally:
         wait_for("initial attached frame", lambda: (drain() is None) and b"?2004h" in transcript)
         query("dark terminal colors", DARK)
 
-        # prefix+s opens Settings, and Enter toggles its selected theme row.
         os.write(master, b"\x02s\r")
         wait_for("light theme frame", lambda: (drain() is None) and b"kodade-light" in transcript)
         query("live light terminal colors", LIGHT, through_tui=False)
 
         command("session", "upgrade")
-        # Daemon readiness does not establish that this client has reconnected:
-        # offline input is intentionally dropped. A fresh child-output row
-        # proves the replacement daemon reached the actual attached TUI.
         marker = b"COLOR-UPGRADE-READY"
         command("send", str(probe_pane), f"printf '%s\\n' {marker.decode()}")
         wait_for("replacement attached frame", lambda: (drain() is None) and marker in transcript)

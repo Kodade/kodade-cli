@@ -1,5 +1,4 @@
 #!/usr/bin/env python3
-"""Keep a real attached client on its own pane through two daemon upgrades."""
 import fcntl
 import errno
 import json
@@ -68,14 +67,9 @@ with tempfile.TemporaryDirectory(prefix="kh-", dir="/tmp") as directory:
         baseline = root / "baseline"
         os.write(master, f"printf '%s' \"$$\" > {baseline}\r".encode())
         assert wait_file(baseline, drain) == pid, "initial TUI focus was not ready"
-        # One-shot scripts change the default selection, leaving the attached
-        # client's view on second. Reconnect must restore that independent view.
         run("pane", "focus", first)
         for generation in (1, 2):
             run("session", "upgrade")
-            # A fixed delay can expire while the client is still reconnecting,
-            # dropping the beginning of the command below. Require fresh output
-            # from the original shell through the attached client's restored view.
             marker = f"HANDOFF_READY_{generation}".encode()
             run("send", second, f"printf '\\nHANDOFF_READY_%s\\n' {generation}")
             deadline = time.monotonic() + 8
@@ -95,8 +89,6 @@ with tempfile.TemporaryDirectory(prefix="kh-", dir="/tmp") as directory:
         try:
             restored_modes = termios.tcgetattr(slave)
         except termios.error as error:
-            # macOS detaches the slave from the ended controlling session.
-            # The master remains the same PTY and still exposes its termios.
             if error.args[0] != errno.ENOTTY:
                 raise
             restored_modes = termios.tcgetattr(master)

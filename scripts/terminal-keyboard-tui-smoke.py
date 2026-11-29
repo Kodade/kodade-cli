@@ -1,5 +1,4 @@
 #!/usr/bin/env python3
-"""Prove enhanced keyboard input through a real controlling-TTY TUI."""
 import errno
 import fcntl
 import json
@@ -36,9 +35,6 @@ def controlling_terminal():
 
 with tempfile.TemporaryDirectory(prefix="kodade-keyboard-") as directory:
     root = Path(directory)
-    # macOS limits Unix-domain socket paths to 104 bytes; its default temporary
-    # directory is already long enough to exceed that once the session socket
-    # suffix is added.
     runtime = Path(tempfile.mkdtemp(prefix="kodade-kb-", dir="/tmp"))
     env = {key: value for key, value in os.environ.items() if not key.startswith("KODADE_")}
     env.update(HOME=directory, XDG_CONFIG_HOME=str(root / ".config"),
@@ -56,9 +52,6 @@ with tempfile.TemporaryDirectory(prefix="kodade-keyboard-") as directory:
     def panes():
         return json.loads(command("pane", "ls", "--json").stdout)
 
-    # The recorder is deliberately a real child PTY program: it sets /dev/tty
-    # raw, negotiates Kitty flags, and publishes both the exact bytes and hex
-    # outside the terminal.  This avoids testing daemon Input messages directly.
     def recorder(name, negotiate=True):
         raw, hexed, ready, stop = (root / f"{name}.raw", root / f"{name}.hex",
                                    root / f"{name}.ready", root / "stop")
@@ -97,9 +90,6 @@ finally:
         def received():
             if progress is not None:
                 progress()
-            # The recorder publishes the raw and hex views in separate writes.
-            # Wait until both report the same complete capture instead of
-            # accepting raw bytes while its matching hex write is still racing.
             return raw(path) == expected and hex_path.exists() and hex_path.read_text() == expected.hex()
 
         try:
@@ -115,9 +105,6 @@ finally:
     try:
         command("new", "--workspace", "main", str(root))
         first_cmd, first_raw, first_hex, first_ready = recorder("first")
-        # Spawn the recorder as a command instead of typing into an unready shell.
-        # Keep the initial shell tab: reconnect must restore a client view even
-        # when it differs from the persisted scripting selection.
         first_id = int(command("run", "--name", "first-recorder", "--", *first_cmd).stdout.strip())
         first = next(pane for pane in panes() if pane["id"] == first_id)
         try:
@@ -151,7 +138,6 @@ finally:
                 if not chunk:
                     return
                 transcript.extend(chunk)
-                # Crossterm follows Kitty's documented detection handshake.
                 if not replied[0] and b"\x1b[?u\x1b[c" in transcript:
                     os.write(master, b"\x1b[?0u\x1b[?1;2c")
                     replied[0] = True
@@ -178,21 +164,14 @@ finally:
         wait_for("Crossterm keyboard query", lambda: (drain() is None) and replied[0])
         wait_for("Crossterm enhanced push", lambda: (drain() is None) and b"\x1b[>15u" in transcript)
         wait_for("TUI attach", lambda: (drain() is None) and b"?2004h" in transcript)
-        # TerminalModes enters raw mode before App::run receives the opening
-        # daemon layout. On macOS the first host input can arrive in that gap.
-        # The rendered status bar proves the client has both attached and drawn
-        # the session it is about to drive.
         wait_for("initial TUI frame", lambda: (drain() is None) and b"keyboard-tui \xc2\xb7 main" in transcript)
 
-        # Ctrl character, repeat, and release cross host -> TUI -> daemon -> real child once.
         host_key(b"\x1b[99;5u")
         host_key(b"\x1b[99;5:2u")
         host_key(b"\x1b[99;5:3u")
         expect_bytes("Ctrl-c press/repeat/release", first_raw,
                      b"\x1b[99;5u\x1b[99;5:2u\x1b[99;5:3u", keyboard_context, drain)
 
-        # Unmodified text and Shift+Enter retain their documented flag-3 behavior:
-        # text is plain, neither text nor Enter gets a release without flag 8.
         host_key(b"\x1b[120;1u")
         host_key(b"\x1b[120;1:3u")
         host_key(b"\x1b[13;2u")
@@ -200,8 +179,6 @@ finally:
         expect_bytes("plain text and Shift-Enter", first_raw,
                      b"\x1b[99;5u\x1b[99;5:2u\x1b[99;5:3ux\x1b[13;2u", progress=drain)
 
-        # A press belongs to its original pane even when an actual mouse click
-        # switches focus before the release arrives.
         host_key(b"\x1b[1;5A")
         host_key(b"\x1b[1;5:2A")
         for row in range(3, 29, 3):
@@ -209,8 +186,6 @@ finally:
                 os.write(master, f"\x1b[<0;{column};{row}M".encode())
                 time.sleep(.03)
                 drain()
-            # Client focus is private to this TUI connection, so `pane ls`
-            # cannot observe it.  The following child-byte assertion does.
         host_key(b"\x1b[1;5:3A")
         expect_bytes("arrow release stays with original pane", first_raw,
                      b"\x1b[99;5u\x1b[99;5:2u\x1b[99;5:3ux\x1b[13;2u\x1b[1;5A\x1b[1;5:2A\x1b[1;5:3A",
@@ -222,22 +197,18 @@ finally:
         expect_bytes("actual mouse focus routes new key to second pane", second_raw,
                      b"\x1b[113;5u\x1b[113;5:3u", progress=drain)
 
-        # Prefix commands and their modal keys are consumed. Their releases must
-        # not become late PTY input after the mode changes.
         host_key(b"\x02")
-        host_key(b"\x1b[114;1u")  # prefix+r: rename
+        host_key(b"\x1b[114;1u")
         host_key(b"\x1b[114;1:3u")
-        host_key(b"\x1b")         # cancel rename
+        host_key(b"\x1b")
         host_key(b"\x02")
-        host_key(b"\x1b[32;1u")   # prefix+space: command palette
+        host_key(b"\x1b[32;1u")
         host_key(b"\x1b[32;1:3u")
-        host_key(b"\x1b")         # close palette
+        host_key(b"\x1b")
         time.sleep(.15)
         drain()
         assert raw(second_raw) == b"\x1b[113;5u\x1b[113;5:3u", "consumed prefix/palette/rename key release reached pane"
 
-        # Foot reports Num Lock (128) and Caps Lock (64) in Kitty modifier
-        # fields. Neither state may disable the prefix or its next command.
         for lock in (128, 64, 192):
             before_palette = len(transcript)
             host_key(f"\x1b[98;{5 + lock}u".encode())
@@ -254,9 +225,6 @@ finally:
         drain()
         assert raw(second_raw) == b"\x1b[113;5u\x1b[113;5:3u", "lock state disabled prefix/palette consumption"
 
-        # A live upgrade must keep each pane's negotiated keyboard protocol.
-        # Keep this attached real TTY through two replacement daemons, then
-        # verify Shift+Enter still reaches the original focused child verbatim.
         first_before_upgrade = raw(first_raw)
         for generation in (1, 2):
             command("session", "upgrade")
@@ -264,9 +232,6 @@ finally:
                 f"Kitty mode after upgrade {generation}",
                 lambda: next(p for p in panes() if p["id"] == second_id)["screen"]["keyboard"]["kitty_flags"] == 3,
             )
-            # Daemon readiness does not prove this attached client has
-            # reconnected. A new child-output row must reach the actual TUI
-            # before sending input, which is intentionally dropped offline.
             marker = f"UPGRADE-READY-{generation}".encode()
             (root / "second.frame").write_bytes(marker)
             try:
@@ -281,12 +246,9 @@ finally:
                      b"\x1b[113;5u\x1b[113;5:3u\x1b[13;2u", keyboard_context, drain)
         assert raw(first_raw) == first_before_upgrade, "reconnect routed input to the first recorder"
 
-        # A non-negotiating child still gets legacy bytes but never host releases.
         legacy_cmd, legacy_raw, legacy_hex, legacy_ready = recorder("legacy", negotiate=False)
         legacy_id = int(command("split", "--", *legacy_cmd).stdout.strip())
         wait_for("legacy recorder ready", legacy_ready.exists)
-        # Focus belongs to this client, so use the same actual mouse path and
-        # prove which pane received the probe rather than relying on a CLI view.
         for row in range(3, 29, 3):
             for column in range(5, 120, 5):
                 os.write(master, f"\x1b[<0;{column};{row}M".encode())
@@ -315,8 +277,6 @@ finally:
         try:
             restored_modes = termios.tcgetattr(slave)
         except termios.error as error:
-            # macOS detaches the slave from the ended controlling session.
-            # The master remains the same PTY and still exposes its termios.
             if error.args[0] != errno.ENOTTY:
                 raise
             restored_modes = termios.tcgetattr(master)
@@ -327,8 +287,6 @@ finally:
         cleanup_error = None
         (root / "stop").touch()
         if tui is not None and tui.poll() is None:
-            # Target only the child we own. macOS can retain a defunct process
-            # group that rejects killpg even after its leader has exited.
             try:
                 tui.terminate()
             except (ProcessLookupError, PermissionError):

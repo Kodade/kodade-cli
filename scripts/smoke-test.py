@@ -1,5 +1,4 @@
 #!/usr/bin/env python3
-"""Exercise the built CLI with real daemons in a disposable home and runtime."""
 
 import json
 import os
@@ -18,7 +17,6 @@ with tempfile.TemporaryDirectory(prefix="kodade-smoke-") as directory:
     env = {key: value for key, value in os.environ.items() if not key.startswith("KODADE_")}
     env.update(HOME=str(root), XDG_RUNTIME_DIR=str(root / "run"),
                XDG_STATE_HOME=str(root / "state"), SHELL="/bin/sh")
-    # Shell exit can outlive the CLI reply; keep history outside the temporary HOME.
     env["HISTFILE"] = "/dev/null"
 
     def run(*args, extra=None, success=True):
@@ -62,7 +60,6 @@ with tempfile.TemporaryDirectory(prefix="kodade-smoke-") as directory:
         return Path(f"/proc/{pid}/stat").read_text().rsplit(")", 1)[1].split()[19]
 
     try:
-        # Read-only diagnostics must not start a daemon or initialize user config.
         report = json.loads(run("doctor", "--json").stdout)
         socket = Path(report["socket"])
         assert not socket.exists()
@@ -73,7 +70,6 @@ with tempfile.TemporaryDirectory(prefix="kodade-smoke-") as directory:
         assert config.read_bytes() == original
         run("config", "validate")
 
-        # Creating a workspace is sufficient on a cold start; no attached TUI needed.
         workspace = run("new", "-w", "smoke", str(root)).stdout.strip()
         assert workspace.isdigit()
         assert socket.exists()
@@ -88,7 +84,6 @@ with tempfile.TemporaryDirectory(prefix="kodade-smoke-") as directory:
         assert next(check for check in report["checks"] if check["name"] == "daemon")["status"] == "ok"
         assert run("-s", "../outside", "session", "path", success=False).returncode != 0
 
-        # Targeting across one-shot connections must preserve the CLI script selection.
         other = run("run", "--name", "other", "--", "/bin/sh").stdout.strip()
         identity_file = root / "pane-identity"
         run("send", other, f"printf '%s' \"$$\" > {identity_file}")
@@ -99,12 +94,8 @@ with tempfile.TemporaryDirectory(prefix="kodade-smoke-") as directory:
         child = int(identity_file.read_text())
         start = process_start(child)
         old_daemon = daemon_pid("default")
-        # A failed replacement leaves the source usable; successful replacements
-        # preserve the original PTY process through two daemon PID changes.
         assert run("session", "upgrade", "--binary", "/no/such/kodade", success=False).returncode != 0
         run("ls", "--json")
-        # Fail after the real importer owns staged panes, then after aliases
-        # switch but before commit acknowledgement. Both must resume the source.
         broken_import = root / "broken-import"
         broken_import.write_text("#!/usr/bin/env python3\nimport os,sys\na=sys.argv[1:]\na[a.index('--staged-socket')+1]=" + repr(str(root / "missing/sub/socket")) + "\nos.execv(" + repr(str(binary)) + ", [" + repr(str(binary)) + "]+a)\n")
         broken_commit = root / "broken-commit"
@@ -166,7 +157,6 @@ assert exact(7)==b'commit\\n'
         run("pane", "read", other)
         assert run("pane", "read", pane, success=False).returncode != 0
 
-        # Agent start also creates a missing session, and `current` cannot cross sockets.
         cold = run("-s", "cold-agent", "agent", "start", "--name", "cold", "--",
                    "sh", "-c", "sleep 30").stdout.strip()
         assert cold.isdigit()
@@ -176,7 +166,6 @@ assert exact(7)==b'commit\\n'
                              "KODADE_PANE": pane}, success=False)
         assert foreign.returncode != 0 and "different socket" in foreign.stderr
 
-        # Inherited sockets remain authoritative after a live session rename.
         run("session", "rename", "renamed")
         renamed_socket = run("-s", "renamed", "session", "path").stdout.strip()
         inherited = {"KODADE_SESSION": "renamed", "KODADE_SOCKET": renamed_socket}
@@ -198,7 +187,6 @@ assert exact(7)==b'commit\\n'
             assert time.monotonic() < deadline, "daemon did not release its socket"
             time.sleep(0.05)
     finally:
-        # Cleanup is scoped to sessions created by this test, even after assertions fail.
         for session in ("default", "renamed", "cold-agent"):
             run("-s", session, "kill-session", success=False)
 

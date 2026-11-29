@@ -1,5 +1,4 @@
 #!/usr/bin/env python3
-"""Exercise opt-in cold screen replay with real daemon processes and PTYs."""
 
 import json
 import os
@@ -76,8 +75,6 @@ with tempfile.TemporaryDirectory(prefix="kodade-history-smoke-") as temp:
         original = run("pane", "read", pane).stdout
         old_pid = int(original.split("pid=")[1].split()[0])
         old_start = Path(f"/proc/{old_pid}/stat").read_text().split()[21]
-        # A real independent client makes the saved pane wider and taller than
-        # the cold daemon's initial 80x24 dimensions.
         with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as client:
             client.settimeout(5)
             client.connect(str(Path(env["XDG_RUNTIME_DIR"]) / "kodade-cli/history-smoke.sock"))
@@ -99,8 +96,6 @@ with tempfile.TemporaryDirectory(prefix="kodade-history-smoke-") as temp:
         assert marker in history.read_text(), "history did not retain terminal output"
         assert json.loads(history.read_text())["session"] == json.loads(history.with_name("history-smoke.json").read_text())
 
-        # SIGTERM reaches only our explicitly started daemon. Do not use
-        # kill-session: it intentionally deletes the state being tested.
         stop_daemon()
         if Path(f"/proc/{old_pid}").exists():
             os.kill(old_pid, signal.SIGTERM)
@@ -109,8 +104,6 @@ with tempfile.TemporaryDirectory(prefix="kodade-history-smoke-") as temp:
         restored = next(item["id"] for item in restored_layout["panes"] if item["title"] == "history-marker")
         wait_until("replayed marker", lambda: marker in run("pane", "read", str(restored)).stdout)
 
-        # This command is a fresh child, so a surviving old PTY cannot satisfy
-        # the smoke proof by merely echoing its prior output.
         fresh = run("run", "--name", "fresh-child", "--", "sh", "-c",
                     'printf "fresh pid=$$\\n"; exec sleep 60').stdout.strip()
         wait_until("fresh child marker", lambda: "fresh pid=" in run("pane", "read", fresh).stdout)
@@ -125,14 +118,12 @@ with tempfile.TemporaryDirectory(prefix="kodade-history-smoke-") as temp:
         SESSION = "history-renamed"
         stop_daemon()
 
-        # Starting with the setting off actively removes a prior private replay.
         config.write_text("[session]\npane_history = false\n")
         start_daemon()
         assert not renamed_history.exists(), "disabled history was not cleaned up"
         run("kill-session")
         wait_until("kill cleanup", lambda: not (Path(env["XDG_STATE_HOME"]) / "kodade-cli/sessions/history-renamed.json").exists())
 
-        # A default session never stores terminal output, even after a real PTY writes.
         SESSION = "history-default"
         start_daemon()
         default = run("run", "--", "sh", "-c", 'printf "%s\\n" "$SMOKE_MARKER"; exec sleep 60').stdout.strip()

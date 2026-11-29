@@ -1,11 +1,4 @@
 #!/usr/bin/env python3
-"""Prove remote bootstrap against a disposable localhost OpenSSH server.
-
-This deliberately uses the shipped CLI.  A private ``curl`` shim serves a
-checksum-verified fixture archive to the local updater; SSH, sshd, shell commands, and
-the installed binary are all real.  The temporary remote HOME has spaces to
-exercise the quoted remote install path.
-"""
 
 import hashlib
 import json
@@ -109,9 +102,6 @@ def main() -> None:
             "fixture://archive": str(archive),
         }))
 
-        # This shim affects only the CLI process under test.  It can also make
-        # the real remote shell consume one byte, proving a partial upload
-        # leaves its old destination in place.
         executable(bin_dir / "curl", "#!/usr/bin/env python3\n"
             "import json, os, sys\n"
             "url = sys.argv[-1]\n"
@@ -187,8 +177,6 @@ def main() -> None:
             if installed.returncode != 0 or installed.stdout.strip() != f"kodade-cli {version}":
                 raise RuntimeError(f"installed binary is unusable: {installed.stdout!r} {installed.stderr!r}")
 
-            # A checksum failure happens before SSH upload: retain a known,
-            # incompatible prior executable as direct proof.
             prior = remote_binary.with_name("prior-kodade-cli")
             prior.write_text("#!/bin/sh\necho old remote binary\n")
             prior.chmod(0o755)
@@ -204,8 +192,6 @@ def main() -> None:
             if failed.returncode == 0 or remote_binary.read_text() != "#!/bin/sh\necho old remote binary\n":
                 raise RuntimeError("bad checksum uploaded or replaced the prior remote binary")
 
-            # A latest stable release that does not match the local exact
-            # compatibility contract must fail before artifact retrieval/upload.
             mismatch = "0.0.0" if version != "0.0.0" else "0.0.1"
             metadata.write_text(json.dumps({"tag_name": f"v{mismatch}", "assets": []}))
             mismatched = subprocess.run(
@@ -218,8 +204,6 @@ def main() -> None:
             if mismatched.returncode == 0 or remote_binary.read_text() != "#!/bin/sh\necho old remote binary\n":
                 raise RuntimeError("incompatible release replaced the prior remote binary")
 
-            # Restore a valid checksum then have the real remote shell read one
-            # byte. Its staged validation fails, and mv never replaces old.
             metadata.write_text(json.dumps({"tag_name": f"v{version}", "assets": [
                 {"name": "SHA256SUMS", "browser_download_url": "fixture://sums"},
                 {"name": asset, "browser_download_url": "fixture://archive"},

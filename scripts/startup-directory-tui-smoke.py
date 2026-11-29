@@ -1,5 +1,4 @@
 #!/usr/bin/env python3
-"""Verify launch-directory selection through real TUI clients and daemon PTYs."""
 import errno
 import fcntl
 import json
@@ -75,7 +74,6 @@ with tempfile.TemporaryDirectory(prefix="kd-start-", dir="/tmp") as directory:
                 if predicate():
                     return
                 if self.process.poll() is not None:
-                    # Detach can finish between the predicate and exit check.
                     if predicate():
                         return
                     raise AssertionError(self.output.decode(errors="replace"))
@@ -108,7 +106,6 @@ with tempfile.TemporaryDirectory(prefix="kd-start-", dir="/tmp") as directory:
         assert selected["name"] == "launch-project"
         assert created["active_workspace"] == initial["active_workspace"], "changed scripting selection"
 
-        # Reuse by canonical path, even when launched through a symlink.
         alias = root / "alias"
         alias.symlink_to(first, target_is_directory=True)
         b = Client(alias)

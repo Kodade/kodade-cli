@@ -1,5 +1,4 @@
 #!/usr/bin/env python3
-"""Exercise workspace environments and worktree ownership with real Git and PTYs."""
 import json, os, subprocess, sys, tempfile, time
 from pathlib import Path
 
@@ -31,23 +30,18 @@ with tempfile.TemporaryDirectory(prefix="kc-workspace-env-") as tmp:
         run("git", "-C", str(repo), "worktree", "add", "-qb", "linked", str(linked))
         cli("workspace", "new", "main", str(repo), "--env", "ISSUE52_SCOPE=main")
         cli("workspace", "new", "other", str(repo), "--env", "ISSUE52_SCOPE=other")
-        # Runs create tabs, then a direct split and NewTab exercise every
-        # future-pane spawn route with the selected workspace environment.
         main_run = int(cli("run", "-w", "main", "--", "sh", "-c", "printf MAIN:$ISSUE52_SCOPE; sleep 1")); pane_output(main_run, "MAIN:main")
         other_run = int(cli("run", "-w", "other", "--", "sh", "-c", "printf OTHER:$ISSUE52_SCOPE; sleep 1")); pane_output(other_run, "OTHER:other")
         split = int(cli("split", "-p", str(main_run), "--", "sh", "-c", "printf SPLIT:$ISSUE52_SCOPE; sleep 1")); pane_output(split, "SPLIT:main")
         tab = int(cli("new-tab", "-w", "main")); cli("send", str(tab), "printf TAB:$ISSUE52_SCOPE") ; pane_output(tab, "TAB:main")
         default = int(cli("run", "-w", "default", "--", "sh", "-c", "printf DEFAULT:${ISSUE52_SCOPE-unset}; sleep 1")); pane_output(default, "DEFAULT:unset")
-        # --base and a relative --path use the selected workspace's repository.
         cli("workspace", "select", "main")
         cli("worktree", "add", "custom", "--base", "HEAD", "--path", "../custom-checkout")
         assert custom.is_dir() and (custom / ".git").exists()
-        # Opening a linked checkout works; an arbitrary repository is rejected.
         cli("workspace", "select", "main"); cli("worktree", "open", "../linked")
         foreign = root / "foreign"; run("git", "init", "-q", str(foreign))
         rejected = run(str(BINARY), "-s", "workspace-env", "worktree", "open", str(foreign), "-w", "main", check=False)
         assert rejected.returncode and "not a worktree" in rejected.stderr, rejected.stderr
-        # Dirty protection leaves the registered checkout untouched.
         (custom / "dirty").write_text("keep\n")
         removed = run(str(BINARY), "-s", "workspace-env", "worktree", "remove", "custom", check=False)
         assert removed.returncode and (custom / "dirty").exists(), removed.stderr

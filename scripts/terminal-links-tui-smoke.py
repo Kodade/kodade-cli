@@ -1,5 +1,4 @@
 #!/usr/bin/env python3
-"""Real daemon PTY + TUI proof for terminal links and synchronized output."""
 import errno, fcntl, json, os
 from pathlib import Path
 import pty, select, socket, struct, subprocess, sys, tempfile, termios, time
@@ -109,10 +108,6 @@ sleep 10
         try:
             wait_for("TUI attach", lambda: (drain() is None) and b"?2004h" in transcript)
 
-            # PTY reads may coalesce adjacent draws or end midway through the
-            # next one. Observe a completed frame, without requiring idle time.
-            # terminal.rs's buffered-writer regression proves END is flushed
-            # before the next draw; a PTY transcript cannot prove flush timing.
             wait_for("completed attached frame", lambda: (drain() is None) and
                      completed_frame_contains(transcript, b"osc8"), timeout=3)
             wait_for("daemon PTY scrollback", lambda: command("pane", "read", str(pane_id()), "--scrollback").stdout.startswith("docs"))
@@ -158,8 +153,6 @@ sleep 10
             wait_for("TUI completed synchronized frame", lambda: (drain() is None) and completed_frame_contains(transcript[before_partial:], b"PARTIAL", b"FINAL"))
 
             os.write(master, b"\x02d")
-            # Keep consuming the host PTY while cleanup writes its final mode
-            # restores; macOS can otherwise block process exit on queued output.
             wait_for("TUI detach", lambda: (drain() is None) and tui.poll() is not None)
             assert tui.wait(timeout=5) == 0
         finally:

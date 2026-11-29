@@ -1,5 +1,4 @@
 #!/usr/bin/env python3
-"""Execute the bundled guide's shell workflow in an isolated real session."""
 import os
 from pathlib import Path
 import re
