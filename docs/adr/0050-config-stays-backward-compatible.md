@@ -21,9 +21,11 @@ not lock someone out of their terminal.
   reload (`prefix R`) can keep the previous config.
 - Unknown widget names warn and are skipped; the rest keep their order.
   Entries are applied in sorted order so warnings and overrides are deterministic.
-- Theme files: the expanded schema (#8) is all optional so 10-field user themes
+- Theme files: the expanded schema (#8) is all optional so user themes with only the required fields
   keep loading; each new color falls back to an existing one (bg to `tabbar_bg`,
-  surface to `status_bg`, and so on). A missing `[ansi]` table or key falls back
+  selection to `border`, and so on). `name` and `surface` are no longer read:
+  nothing displayed or drew them, and a theme file that still carries either key
+  loads unchanged. A missing `[ansi]` table or key falls back
   to the standard xterm 16 colors. Built-in theme names resolve before the user
   themes directory.
 - The client's own state file (`state_path`, first-attach hint and similar) is

@@ -102,15 +102,16 @@ pub fn platform_asset(version: &str) -> Result<String> {
     platform_asset_for(version, std::env::consts::OS, std::env::consts::ARCH)
 }
 
+pub const WINDOWS_UNSUPPORTED: &str =
+    "Windows is not supported: standalone updates and remote preparation are unavailable until Windows release archives ship";
+
 pub fn platform_asset_for(version: &str, os: &str, arch: &str) -> Result<String> {
     let target = match (os, arch) {
         ("linux", "x86_64") => "x86_64-unknown-linux-gnu",
         ("linux", "aarch64") => "aarch64-unknown-linux-gnu",
         ("macos", "aarch64") => "aarch64-apple-darwin",
         ("macos", "x86_64") => "x86_64-apple-darwin",
-        ("windows", _) => {
-            bail!("Windows standalone updates are unavailable until Windows release archives ship")
-        }
+        ("windows", _) => bail!(WINDOWS_UNSUPPORTED),
         _ => bail!("no standalone update asset for this platform"),
     };
     Ok(format!("kodade-cli-{version}-{target}.tar.gz"))
@@ -403,7 +404,9 @@ mod tests {
             platform_asset_for("1.2.3", "linux", "aarch64").unwrap(),
             "kodade-cli-1.2.3-aarch64-unknown-linux-gnu.tar.gz"
         );
-        assert!(platform_asset_for("1.2.3", "windows", "x86_64").is_err());
+        let error = platform_asset_for("1.2.3", "windows", "x86_64").unwrap_err();
+        assert_eq!(error.to_string(), WINDOWS_UNSUPPORTED);
+        assert!(platform_asset_for("1.2.3", "freebsd", "x86_64").is_err());
     }
 
     #[test]
