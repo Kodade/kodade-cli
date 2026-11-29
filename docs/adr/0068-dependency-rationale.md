@@ -21,6 +21,8 @@ These dependencies carry a constraint that their names do not show.
   escape sequences.
 - The PNG decoder validates uploads with bounded decompression before an
   attachment is retained.
+- `unicode-width` measures display cells in the client as well as the daemon, so
+  menu width and label truncation count wide characters as two columns.
 
 ## Consequences
 Swapping any of these for a hand-written or lighter equivalent reintroduces the

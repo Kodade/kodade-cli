@@ -191,52 +191,7 @@ pub fn contains(area: Rect, overlay: &Overlay, column: u16, row: u16) -> bool {
 }
 
 pub fn render_overlay(frame: &mut Frame, area: Rect, overlay: &Overlay, theme: &Theme) {
-    let rect = overlay_rect(area, overlay);
-    frame.render_widget(Clear, rect);
-    frame.render_widget(
-        Block::default()
-            .borders(Borders::ALL)
-            .title(format!(" {} ", overlay.title))
-            .border_style(Style::default().fg(theme.accent))
-            .style(Style::default().fg(theme.menu_fg).bg(theme.menu_bg)),
-        rect,
-    );
-    let inner_width = rect.width.saturating_sub(2);
-    if inner_width == 0 || rect.height <= 2 {
-        return;
-    }
-    if let Some(filter) = &overlay.filter {
-        frame.render_widget(
-            Paragraph::new(format!("> {filter}")).style(Style::default().fg(theme.accent)),
-            Rect::new(rect.x + 1, rect.y + 1, inner_width, 1),
-        );
-    }
-    let list = list_area(rect, overlay);
-    let height = list.height as usize;
-    if height == 0 {
-        return;
-    }
-    let start = window_start(overlay.selected, height);
-    for (offset, row) in overlay.rows.iter().skip(start).take(height).enumerate() {
-        let index = start + offset;
-        let style = if index == overlay.selected {
-            Style::default().fg(theme.menu_bg).bg(theme.accent)
-        } else {
-            Style::default().fg(theme.menu_fg).bg(theme.menu_bg)
-        };
-        let (hint, hint_width) = clip(&row.hint, (list.width as usize) / 2);
-        let (label, label_width) = clip(&row.label, list.width as usize - hint_width);
-        let pad = list.width as usize - hint_width - label_width;
-        frame.render_widget(
-            Paragraph::new(Line::from(vec![
-                Span::raw(label),
-                Span::raw(" ".repeat(pad)),
-                Span::raw(hint),
-            ]))
-            .style(style),
-            Rect::new(list.x, list.y + offset as u16, list.width, 1),
-        );
-    }
+    render_rows(frame, area, overlay, theme, None);
 }
 
 pub fn render_picker(
@@ -245,6 +200,16 @@ pub fn render_picker(
     overlay: &Overlay,
     theme: &Theme,
     dot: impl Fn(usize) -> (&'static str, Color),
+) {
+    render_rows(frame, area, overlay, theme, Some(&dot));
+}
+
+fn render_rows(
+    frame: &mut Frame,
+    area: Rect,
+    overlay: &Overlay,
+    theme: &Theme,
+    dot: Option<&dyn Fn(usize) -> (&'static str, Color)>,
 ) {
     let rect = overlay_rect(area, overlay);
     frame.render_widget(Clear, rect);
@@ -275,27 +240,31 @@ pub fn render_picker(
     for (offset, row) in overlay.rows.iter().skip(start).take(height).enumerate() {
         let index = start + offset;
         let selected = index == overlay.selected;
-        let (glyph, dot_color) = dot(index);
-        let dot_width = Span::raw(glyph).width();
-        let avail = (list.width as usize).saturating_sub(dot_width);
-        let (hint, hint_width) = clip(&row.hint, avail);
+        let (glyph, dot_color) = dot.map_or(("", theme.menu_fg), |dot| dot(index));
+        let avail = (list.width as usize).saturating_sub(Span::raw(glyph).width());
+        let (hint, hint_width) = clip(&row.hint, avail / 2);
         let (label, label_width) = clip(&row.label, avail - hint_width);
         let pad = avail - hint_width - label_width;
-        let (label_style, hint_style, dot_style) = if selected {
-            let inverted = Style::default().fg(theme.menu_bg).bg(theme.accent);
-            (inverted, inverted, inverted)
+        let row_style = if selected {
+            Style::default().fg(theme.menu_bg).bg(theme.accent)
         } else {
-            (
-                Style::default().fg(theme.menu_fg).bg(theme.menu_bg),
-                Style::default().fg(theme.dim).bg(theme.menu_bg),
-                Style::default().fg(dot_color).bg(theme.menu_bg),
-            )
+            Style::default().fg(theme.menu_fg).bg(theme.menu_bg)
+        };
+        let hint_style = if selected || dot.is_none() {
+            row_style
+        } else {
+            Style::default().fg(theme.dim).bg(theme.menu_bg)
+        };
+        let dot_style = if selected {
+            row_style
+        } else {
+            Style::default().fg(dot_color).bg(theme.menu_bg)
         };
         frame.render_widget(
             Paragraph::new(Line::from(vec![
                 Span::styled(glyph, dot_style),
-                Span::styled(label, label_style),
-                Span::styled(" ".repeat(pad), label_style),
+                Span::styled(label, row_style),
+                Span::styled(" ".repeat(pad), row_style),
                 Span::styled(hint, hint_style),
             ])),
             Rect::new(list.x, list.y + offset as u16, list.width, 1),
@@ -460,5 +429,65 @@ mod tests {
         assert!(text.contains("row 4"));
         let buffer = terminal.backend().buffer();
         assert_eq!(buffer[(0, 0)].symbol(), " ");
+    }
+
+    #[test]
+    fn picker_rows_lead_with_a_colored_dot_and_dim_unselected_hints() {
+        let theme = Theme::kodade_dark();
+        let overlay = Overlay::new(
+            "agents",
+            vec![
+                OverlayRow::new("first", "idle", OverlayTarget::Index(0)),
+                OverlayRow::new("second", "work", OverlayTarget::Index(1)),
+            ],
+        );
+        let mut terminal = Terminal::new(TestBackend::new(40, 10)).expect("test terminal");
+        terminal
+            .draw(|frame| {
+                render_picker(frame, frame.area(), &overlay, &theme, |_| {
+                    ("●", theme.blocked)
+                })
+            })
+            .expect("frame renders");
+        let buffer = terminal.backend().buffer();
+        let list = list_area(overlay_rect(Rect::new(0, 0, 40, 10), &overlay), &overlay);
+        let selected_row = list.y;
+        let other_row = list.y + 1;
+        assert_eq!(buffer[(list.x, other_row)].symbol(), "●");
+        assert_eq!(buffer[(list.x, other_row)].fg, theme.blocked);
+        assert_eq!(buffer[(list.x + 1, other_row)].symbol(), "s");
+        let hint_x = list.x + list.width - 4;
+        assert_eq!(buffer[(hint_x, other_row)].symbol(), "w");
+        assert_eq!(buffer[(hint_x, other_row)].fg, theme.dim);
+        assert_eq!(buffer[(hint_x, selected_row)].bg, theme.accent);
+        assert_eq!(buffer[(list.x, selected_row)].bg, theme.accent);
+    }
+
+    #[test]
+    fn picker_hint_never_consumes_the_label() {
+        let theme = Theme::kodade_dark();
+        let overlay = Overlay::new(
+            "agents",
+            vec![OverlayRow::new(
+                "deploy",
+                "a very long secondary hint that goes on and on",
+                OverlayTarget::Index(0),
+            )],
+        );
+        let mut terminal = Terminal::new(TestBackend::new(40, 8)).expect("test terminal");
+        terminal
+            .draw(|frame| {
+                render_picker(frame, frame.area(), &overlay, &theme, |_| ("·", theme.idle))
+            })
+            .expect("frame renders");
+        let list = list_area(overlay_rect(Rect::new(0, 0, 40, 8), &overlay), &overlay);
+        let row: String = (list.x..list.x + list.width)
+            .map(|column| {
+                terminal.backend().buffer()[(column, list.y)]
+                    .symbol()
+                    .to_string()
+            })
+            .collect();
+        assert!(row.contains("deploy"), "{row:?}");
     }
 }

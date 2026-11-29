@@ -95,6 +95,22 @@ pub async fn run(socket: &Path, session: &str, json: bool) -> Result<()> {
         status,
         detail,
     });
+    let state_path = config::state_path();
+    let (status, detail) = match crate::state::State::check_writable(&state_path) {
+        Ok(()) => ("ok", state_path.display().to_string()),
+        Err(error) => (
+            "warning",
+            format!(
+                "{} is not writable ({error}); UI memory such as collapsed workspaces will not persist",
+                state_path.display()
+            ),
+        ),
+    };
+    checks.push(Check {
+        name: "state file".into(),
+        status,
+        detail,
+    });
     let log = connection::daemon_log(socket);
     if log.exists() {
         checks.push(Check {

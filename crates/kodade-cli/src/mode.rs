@@ -1,6 +1,7 @@
 use std::time::Instant;
 
 use kodade_cli_proto::{PaneId, TabId, WorkspaceId};
+use unicode_width::UnicodeWidthStr;
 
 pub const OSC52_LIMIT: usize = 100_000;
 
@@ -562,11 +563,55 @@ impl Menu {
     }
 }
 
-pub const MENU_WIDTH: u16 = 14;
+const MENU_PADDING: u16 = 2;
+
+const ALL_MENU_ACTIONS: [MenuAction; 11] = [
+    MenuAction::SplitRight,
+    MenuAction::SplitDown,
+    MenuAction::Rename,
+    MenuAction::Zoom,
+    MenuAction::Close,
+    MenuAction::BreakToTab,
+    MenuAction::Equalize,
+    MenuAction::MoveLeft,
+    MenuAction::MoveRight,
+    MenuAction::Help,
+    MenuAction::Color,
+];
+
+impl MenuAction {
+    pub fn label(self) -> &'static str {
+        match self {
+            MenuAction::SplitRight => "Split right",
+            MenuAction::SplitDown => "Split down",
+            MenuAction::Rename => "Rename",
+            MenuAction::Zoom => "Zoom",
+            MenuAction::Close => "Close",
+            MenuAction::BreakToTab => "Break to tab",
+            MenuAction::Equalize => "Equalize",
+            MenuAction::MoveLeft => "Move left",
+            MenuAction::MoveRight => "Move right",
+            MenuAction::Help => "Help…",
+            MenuAction::Color => "Color…",
+        }
+    }
+}
+
+pub fn menu_width() -> u16 {
+    let longest = ALL_MENU_ACTIONS
+        .iter()
+        .map(|action| UnicodeWidthStr::width(action.label()))
+        .max()
+        .unwrap_or(0);
+    u16::try_from(longest)
+        .unwrap_or(u16::MAX)
+        .saturating_add(MENU_PADDING)
+}
 
 pub fn menu_origin_x(x: u16, area_width: u16) -> u16 {
-    if x.saturating_add(MENU_WIDTH) > area_width {
-        x.saturating_sub(MENU_WIDTH)
+    let width = menu_width();
+    if x.saturating_add(width) > area_width {
+        x.saturating_sub(width)
     } else {
         x
     }
@@ -575,7 +620,7 @@ pub fn menu_origin_x(x: u16, area_width: u16) -> u16 {
 pub fn menu_hit(menu: &Menu, column: u16, row: u16, area_width: u16) -> Option<usize> {
     let x = menu_origin_x(menu.x, area_width);
     (column >= x
-        && column < x.saturating_add(MENU_WIDTH)
+        && column < x.saturating_add(menu_width())
         && row >= menu.y
         && row < menu.y.saturating_add(menu.actions().len() as u16))
     .then(|| (row - menu.y) as usize)
@@ -709,5 +754,44 @@ mod tests {
         };
         assert_eq!(menu_hit(&menu, 57, 4, 80), Some(0));
         assert_eq!(menu_hit(&menu, 71, 4, 80), None);
+    }
+
+    #[test]
+    fn menu_width_fits_every_label_of_every_menu() {
+        let targets = [
+            MenuTarget::Pane(PaneId(1)),
+            MenuTarget::Tab(TabId(1)),
+            MenuTarget::Workspace(WorkspaceId(1)),
+        ];
+        for target in targets {
+            let menu = Menu {
+                target,
+                x: 0,
+                y: 0,
+                selected: 0,
+            };
+            for action in menu.actions() {
+                assert!(ALL_MENU_ACTIONS.contains(action), "{action:?} is listed");
+            }
+        }
+        for action in ALL_MENU_ACTIONS {
+            let label_width = UnicodeWidthStr::width(action.label());
+            assert!(label_width < usize::from(menu_width()), "{action:?}");
+        }
+    }
+
+    #[test]
+    fn menu_width_follows_the_longest_label() {
+        let longest = ALL_MENU_ACTIONS
+            .iter()
+            .map(|action| UnicodeWidthStr::width(action.label()))
+            .max()
+            .unwrap();
+        assert_eq!(
+            usize::from(menu_width()),
+            longest + usize::from(MENU_PADDING)
+        );
+        assert_eq!(menu_origin_x(100, 100), 100 - menu_width());
+        assert_eq!(menu_origin_x(5, 100), 5);
     }
 }

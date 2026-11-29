@@ -276,22 +276,21 @@ fn seen_at(path: &std::path::Path) -> bool {
         .unwrap_or(false)
 }
 
-pub fn mark_seen() {
-    write_seen(&crate::config::state_path());
+pub fn mark_seen() -> std::io::Result<()> {
+    write_seen(&crate::config::state_path())
 }
 
-fn write_seen(path: &std::path::Path) {
+fn write_seen(path: &std::path::Path) -> std::io::Result<()> {
     if let Some(parent) = path.parent() {
-        let _ = std::fs::create_dir_all(parent);
+        std::fs::create_dir_all(parent)?;
     }
     let mut table = std::fs::read_to_string(path)
         .ok()
         .and_then(|source| source.parse::<toml::Table>().ok())
         .unwrap_or_default();
     table.insert("help_seen".into(), toml::Value::Boolean(true));
-    if let Ok(text) = toml::to_string(&table) {
-        let _ = std::fs::write(path, text);
-    }
+    let text = toml::to_string(&table).map_err(std::io::Error::other)?;
+    std::fs::write(path, text)
 }
 
 fn group_of(action: Action) -> Group {
@@ -462,10 +461,20 @@ help = ["F1"]
         let _ = std::fs::remove_dir_all(&dir);
         let path = dir.join("state");
         assert!(!seen_at(&path));
-        write_seen(&path);
+        write_seen(&path).expect("write");
         assert!(seen_at(&path));
         std::fs::write(&path, "not = valid = toml").expect("write junk");
         assert!(!seen_at(&path));
+    }
+
+    #[test]
+    fn marking_help_seen_reports_an_unwritable_state_path() {
+        let dir =
+            std::env::temp_dir().join(format!("kodade-help-unwritable-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("temp dir");
+        let blocker = dir.join("blocker");
+        std::fs::write(&blocker, "a file, not a directory").expect("blocker file");
+        assert!(write_seen(&blocker.join("state")).is_err());
     }
 
     #[test]
