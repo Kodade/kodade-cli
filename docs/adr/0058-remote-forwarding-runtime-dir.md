@@ -12,8 +12,11 @@ hijacked by another local user.
 
 ## Decision
 - `runtime_dir` uses the `ssh` directory beside the session socket, but only
-  while that path is at most 35 bytes, which leaves room for `%C` and the suffix
-  under both limits. Otherwise it falls back to `/tmp/kodade-ssh-<uid>`.
+  while that path is at most `MAX_RUNTIME_DIR_BYTES` (currently 35), derived as
+  `SUN_PATH_MIN_BYTES` (104) minus `SSH_CONTROL_HASH_BYTES` (40, the expanded
+  `%C`) minus `SSH_CONTROL_NAME_AND_TEMP_SUFFIX_BYTES` (29: the `/cm-` file
+  name, OpenSSH's temporary suffix, the terminating NUL and headroom).
+  Otherwise it falls back to `/tmp/kodade-ssh-<uid>`.
 - `ensure_runtime_dir` creates the directory with mode 0700 and refuses it
   unless it is a real directory owned by the effective uid with no group or
   other permission bits.
@@ -24,6 +27,6 @@ hijacked by another local user.
   and cannot fail.
 
 ## Consequences
-Raising the 35-byte allowance, or sharing one directory across forwards, risks
+Raising `MAX_RUNTIME_DIR_BYTES`, or sharing one directory across forwards, risks
 `ssh` failing with a "too long for Unix domain socket" error or another user
 squatting on a path.

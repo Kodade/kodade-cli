@@ -2,7 +2,7 @@
 
 - Status: Accepted
 - Date: 2026-11-29
-- Code: `crates/kodade-cli-daemon/src/lib.rs` (`mod tests`, `wait_for_fixture_text`), `crates/kodade-cli/tests/agent_automation.rs` (`prompt_when_guard_ready`), `scripts/handoff-tui-smoke.py`, `scripts/terminal-colors-tui-smoke.py`, `scripts/terminal-keyboard-tui-smoke.py`, `scripts/terminal-links-tui-smoke.py`, `scripts/terminal_frames.py`, `scripts/smoke-test.py`, `scripts/startup-directory-tui-smoke.py`, `scripts/history-smoke-test.py`, `scripts/plugin-smoke.sh`
+- Code: `crates/kodade-cli-daemon/src/lib.rs` (`mod tests`, `wait_for_fixture_text`), `crates/kodade-cli/tests/agent_automation.rs` (`prompt_when_guard_ready`), `scripts/handoff-tui-smoke.py`, `scripts/terminal-colors-tui-smoke.py`, `scripts/terminal-keyboard-tui-smoke.py`, `scripts/terminal-links-tui-smoke.py`, `scripts/terminal_frames.py`, `scripts/smoke-test.py`, `scripts/startup-directory-tui-smoke.py`, `scripts/history-smoke-test.py`, `scripts/plugin-smoke.sh`, `scripts/plugin-context-tui-smoke.py`, `.github/workflows/release.yml` (checksum step)
 
 ## Context
 The daemon tests and the smoke scripts race real daemons, PTYs, login shells and
@@ -32,6 +32,12 @@ times:
 - The history smoke stops its daemon with SIGTERM, which reaches only the daemon
   it started; it must not use `kill-session`, which intentionally deletes the
   state under test.
+- The plugin-context smoke finds its click target from the cursor position the
+  client itself drew in front of the marker, so no sidebar width or header height
+  is assumed.
+- The release workflow polls `gh release view --json assets` until `SHA256SUMS` is
+  listed, up to a named deadline, instead of retrying a download a fixed number
+  of times.
 - The plugin smoke waits for its own pane's hook to finish before comparing
   post-disable log size, because an earlier in-flight hook may legitimately
   append to the log after `disable` returns.

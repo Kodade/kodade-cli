@@ -43,7 +43,7 @@ use kodade_cli_proto::{
     Event, InvocationContext, LayoutSnapshot, LayoutTree, ManifestInfo, NativeSession,
     Notification, PaneId, PaneSnapshot, QueryKind, Run, Screen, ServerMessage, SidebarTabInfo,
     SplitAxis, TabId, TabInfo, WorkspaceId, WorkspaceInfo, ATTR_BOLD, ATTR_DIM, ATTR_INVERSE,
-    ATTR_ITALIC, ATTR_UNDERLINE, PROTOCOL_VERSION,
+    ATTR_ITALIC, ATTR_UNDERLINE, MAX_PROMPT_BYTES, PROTOCOL_VERSION,
 };
 use portable_pty::{native_pty_system, CommandBuilder, MasterPty, PtySize};
 use tokio::{
@@ -695,7 +695,6 @@ pub fn validate_agent_manifest(source: &str) -> Result<String> {
     manifest::validate(&manifest)?;
     Ok(manifest.name)
 }
-const MAX_PROMPT_BYTES: usize = 64 * 1024;
 
 pub fn socket_path(session: &str) -> PathBuf {
     socket_dir().join(format!("{session}.sock"))
@@ -1664,20 +1663,23 @@ impl Session {
             .as_ref()
             .and_then(|entry| history::dimensions(&entry.screen))
             .unwrap_or_else(|| *self.size.lock().expect("size lock poisoned"));
-        let pane = Arc::new(Pane::spawn(
+        let spec = SpawnSpec {
             id,
-            title,
+            title: title.to_owned(),
             cols,
             rows,
-            self.session_name(),
-            self.hook_socket(),
-            self.updates.clone(),
-            Arc::clone(&self.output_generation),
+            session: self.session_name(),
+            hook_socket: self.hook_socket(),
             cwd,
-            command,
+            run: command,
             context_file,
             replay,
-            env,
+            environment: env,
+        };
+        let pane = Arc::new(Pane::spawn(
+            spec,
+            self.updates.clone(),
+            Arc::clone(&self.output_generation),
         )?);
         self.panes
             .lock()
@@ -4238,26 +4240,58 @@ fn focus_pane_id(state: &mut SessionState, pane: PaneId) -> bool {
     true
 }
 
+struct SpawnSpec {
+    id: PaneId,
+    title: String,
+    cols: u16,
+    rows: u16,
+    session: String,
+    hook_socket: PathBuf,
+    cwd: Option<PathBuf>,
+    run: Option<Vec<String>>,
+    context_file: Option<ContextFile>,
+    replay: Option<history::PaneHistory>,
+    environment: HashMap<String, String>,
+}
+
+#[cfg(test)]
+impl SpawnSpec {
+    fn for_test(title: &str, cols: u16, rows: u16, session: &str, run: Vec<String>) -> Self {
+        Self {
+            id: PaneId(1),
+            title: title.to_owned(),
+            cols,
+            rows,
+            session: session.to_owned(),
+            hook_socket: hook_socket_path(),
+            cwd: None,
+            run: Some(run),
+            context_file: None,
+            replay: None,
+            environment: HashMap::new(),
+        }
+    }
+}
+
 impl Pane {
-    #[allow(
-        clippy::too_many_arguments,
-        reason = "single caller; a parameter struct would not clarify it"
-    )]
     fn spawn(
-        id: PaneId,
-        title: &str,
-        cols: u16,
-        rows: u16,
-        session: String,
-        hook_socket: PathBuf,
+        spec: SpawnSpec,
         updates: broadcast::Sender<()>,
         output_generation: Arc<AtomicU64>,
-        cwd: Option<PathBuf>,
-        run: Option<Vec<String>>,
-        context_file: Option<ContextFile>,
-        replay: Option<history::PaneHistory>,
-        environment: HashMap<String, String>,
     ) -> Result<Self> {
+        let SpawnSpec {
+            id,
+            title,
+            cols,
+            rows,
+            session,
+            hook_socket,
+            cwd,
+            run,
+            context_file,
+            replay,
+            environment,
+        } = spec;
         let pty_system = native_pty_system();
         let pair = pty_system.openpty(PtySize {
             rows,
@@ -4328,7 +4362,7 @@ impl Pane {
             output_generation,
         );
         Ok(Self {
-            title: Mutex::new(title.into()),
+            title: Mutex::new(title),
             writer,
             master: Mutex::new(pair.master),
             parser,
@@ -7377,19 +7411,15 @@ mod tests {
     async fn pane_snapshot_keeps_history_anchored_while_output_arrives() {
         let (updates, _) = broadcast::channel(1);
         let mut pane = Pane::spawn(
-            PaneId(1),
-            "test",
-            20,
-            2,
-            "scroll-test".into(),
-            hook_socket_path(),
+            SpawnSpec::for_test(
+                "test",
+                20,
+                2,
+                "scroll-test",
+                vec!["sleep".into(), "60".into()],
+            ),
             updates,
             Arc::new(AtomicU64::new(0)),
-            None,
-            Some(vec!["sleep".into(), "60".into()]),
-            None,
-            None,
-            HashMap::new(),
         )
         .expect("test pane");
         pane.parser = Arc::new(Mutex::new(pty_parser(2, 20, 100, PtyCallbacks::default())));
@@ -7419,23 +7449,19 @@ mod tests {
     async fn closing_hup_and_term_ignoring_pty_child_is_bounded_and_reaps_it() {
         let (updates, _) = broadcast::channel(1);
         let pane = Pane::spawn(
-            PaneId(1),
-            "stubborn",
-            40,
-            4,
-            "close-stubborn-pane".into(),
-            hook_socket_path(),
+            SpawnSpec::for_test(
+                "stubborn",
+                40,
+                4,
+                "close-stubborn-pane",
+                vec![
+                    "sh".into(),
+                    "-c".into(),
+                    "trap '' HUP TERM; printf 'READY\\n'; while :; do :; done".into(),
+                ],
+            ),
             updates,
             Arc::new(AtomicU64::new(0)),
-            None,
-            Some(vec![
-                "sh".into(),
-                "-c".into(),
-                "trap '' HUP TERM; printf 'READY\\n'; while :; do :; done".into(),
-            ]),
-            None,
-            None,
-            HashMap::new(),
         )
         .expect("spawn stubborn PTY child");
         let ready_deadline = Instant::now() + Duration::from_secs(2);
@@ -7472,12 +7498,7 @@ mod tests {
     #[tokio::test]
     async fn paused_pty_reader_stops_parser_until_resumed() {
         let (updates, _) = broadcast::channel(8);
-        let pane = Pane::spawn(
-            PaneId(1), "ticker", 40, 4, "pause-test".into(), hook_socket_path(), updates,
-            Arc::new(AtomicU64::new(0)), None,
-            Some(vec!["sh".into(), "-c".into(), "i=0; while [ $i -lt 40 ]; do printf 'tick-%s\\n' \"$i\"; i=$((i+1)); sleep 0.03; done".into()]),
-            None, None, HashMap::new(),
-        ).expect("spawn ticker");
+        let pane = Pane::spawn(SpawnSpec::for_test("ticker", 40, 4, "pause-test", vec!["sh".into(), "-c".into(), "i=0; while [ $i -lt 40 ]; do printf 'tick-%s\\n' \"$i\"; i=$((i+1)); sleep 0.03; done".into()]), updates, Arc::new(AtomicU64::new(0))).expect("spawn ticker");
         let deadline = Instant::now() + Duration::from_secs(5);
         while !pane.snapshot().0.contents.contains("tick-") {
             assert!(Instant::now() < deadline, "ticker did not start");
@@ -7571,6 +7592,18 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn prompt_agent_enforces_the_shared_proto_prompt_limit() {
+        let session = Session::spawn(40, 8, "prompt-limit".into()).unwrap();
+        let pane = session.snapshot().unwrap().panes[0].id;
+        let oversized = vec![b'x'; kodade_cli_proto::MAX_PROMPT_BYTES + 1];
+        let error = session
+            .prompt_agent(pane, "codex", 0, &oversized)
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains("65536-byte automation limit"), "{error}");
+    }
+
+    #[tokio::test]
     async fn direct_mutators_reject_a_handoff_before_writing_or_creating_attachments() {
         let session = Session::spawn(40, 8, "handoff-guard".into()).unwrap();
         let pane = session.snapshot().unwrap().panes[0].id;
@@ -7593,19 +7626,9 @@ mod tests {
     async fn imported_master_replays_screen_and_reads_only_after_ownership_stage() {
         let (updates, _) = broadcast::channel(8);
         let source = Pane::spawn(
-            PaneId(1),
-            "cat",
-            40,
-            4,
-            "import-test".into(),
-            hook_socket_path(),
+            SpawnSpec::for_test("cat", 40, 4, "import-test", vec!["cat".into()]),
             updates.clone(),
             Arc::new(AtomicU64::new(0)),
-            None,
-            Some(vec!["cat".into()]),
-            None,
-            None,
-            HashMap::new(),
         )
         .expect("spawn cat");
         source.write(b"before-handoff\n").expect("write source");
@@ -7695,23 +7718,19 @@ mod tests {
     async fn closing_an_adopted_pane_terminates_a_signal_ignoring_child() {
         let (updates, _) = broadcast::channel(8);
         let source = Pane::spawn(
-            PaneId(1),
-            "adopted",
-            40,
-            4,
-            "adopted-close".into(),
-            hook_socket_path(),
+            SpawnSpec::for_test(
+                "adopted",
+                40,
+                4,
+                "adopted-close",
+                vec![
+                    "sh".into(),
+                    "-c".into(),
+                    "trap '' HUP TERM; printf 'ready'; while :; do read -r line || :; done".into(),
+                ],
+            ),
             updates.clone(),
             Arc::new(AtomicU64::new(0)),
-            None,
-            Some(vec![
-                "sh".into(),
-                "-c".into(),
-                "trap '' HUP TERM; printf 'ready'; while :; do read -r line || :; done".into(),
-            ]),
-            None,
-            None,
-            HashMap::new(),
         )
         .unwrap();
         tokio::time::timeout(Duration::from_secs(5), async {
@@ -7745,19 +7764,15 @@ mod tests {
     async fn import_never_adopts_a_non_positive_child_pid() {
         let (updates, _) = broadcast::channel(8);
         let source = Pane::spawn(
-            PaneId(1),
-            "adopted",
-            40,
-            4,
-            "adopted-pid".into(),
-            hook_socket_path(),
+            SpawnSpec::for_test(
+                "adopted",
+                40,
+                4,
+                "adopted-pid",
+                vec!["sh".into(), "-c".into(), "sleep 30".into()],
+            ),
             updates.clone(),
             Arc::new(AtomicU64::new(0)),
-            None,
-            Some(vec!["sh".into(), "-c".into(), "sleep 30".into()]),
-            None,
-            None,
-            HashMap::new(),
         )
         .unwrap();
         let (mut runtime, fd) = source.capture_handoff().unwrap();

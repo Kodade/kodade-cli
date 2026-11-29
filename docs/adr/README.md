@@ -74,3 +74,4 @@ non-obvious choice lives here instead.
 | [0066](0066-tests-wait-on-observed-state.md) | Tests and smoke scripts synchronise on observed output, not fixed delays or prompt races |
 | [0067](0067-release-intel-cross-compile.md) | The release workflow cross-compiles Intel macOS on an arm64 runner |
 | [0068](0068-dependency-rationale.md) | Why the less obvious dependencies are in Cargo.toml |
+| [0069](0069-f-typed-errors-at-the-proto-boundary.md) | Typed errors in the proto library, anyhow at the binary and daemon boundaries |
