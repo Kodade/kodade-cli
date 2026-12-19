@@ -41,7 +41,7 @@ with tempfile.TemporaryDirectory(prefix="kodade-colors-", dir="/tmp") as directo
     env.pop("NO_COLOR", None)
     env.update(HOME=directory, XDG_CONFIG_HOME=str(root / ".config"),
                XDG_RUNTIME_DIR=str(root / "run"), XDG_STATE_HOME=str(root / "state"),
-               SHELL="/bin/sh", TERM="xterm-256color")
+               SHELL="/bin/sh", HISTFILE=os.devnull, TERM="xterm-256color")
     config = root / ".config" / "kodade-cli"
     config.mkdir(parents=True)
     (config / "config.toml").write_text('theme = "kodade-dark"\nsidebar = false\n')
@@ -137,7 +137,9 @@ finally:
         for fd in (master, slave):
             if fd is not None:
                 os.close(fd)
+        socket = root / "run" / "kodade-cli" / f"{SESSION}.sock"
         subprocess.run([str(BINARY), "--session", SESSION, "kill-session"], env=env,
-                       capture_output=True)
+                       capture_output=True, timeout=10)
+        wait_for("session socket removal", lambda: not socket.exists())
 
 print("Terminal color TUI smoke passed: dark, live theme change, and handoff reconnect queries")
